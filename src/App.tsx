@@ -16,8 +16,8 @@ import { MathUtils } from 'three';
 import * as random from 'maath/random';
 import { GestureRecognizer, FilesetResolver, DrawingUtils } from "@mediapipe/tasks-vision";
 
-// --- 动态生成照片列表 (top.jpg + 1.jpg 到 31.jpg) ---
-const TOTAL_NUMBERED_PHOTOS = 31;
+// --- 动态生成照片列表 (top.jpg + 1.jpg 到 n.jpg) ---
+const TOTAL_NUMBERED_PHOTOS = 54;
 // 修改：将 top.jpg 加入到数组开头，使用 BASE_URL
 const BASE_URL = import.meta.env.BASE_URL;
 const bodyPhotoPaths = [
@@ -533,7 +533,7 @@ export default function GrandTreeApp() {
 
       {/* Greeting (floating, cursive) */}
       <div style={{ position: 'absolute', left: '50%', bottom: '22%', transform: 'translateX(-50%)', zIndex: 11, pointerEvents: 'none', fontFamily: `'Great Vibes', cursive, serif`, fontSize: '64px', color: 'rgba(255,235,150,0.95)', textAlign: 'center', textShadow: '0 2px 8px rgba(0,0,0,0.6)' }}>
-        Merry Christmas to Piggy Zhou
+        Merry Christmas to Piggy Zhou!
       </div>
     </div>
   );
