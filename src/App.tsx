@@ -533,7 +533,7 @@ export default function GrandTreeApp() {
 
       {/* Greeting (floating, cursive) */}
       <div style={{ position: 'absolute', left: '50%', bottom: '22%', transform: 'translateX(-50%)', zIndex: 11, pointerEvents: 'none', fontFamily: `'Great Vibes', cursive, serif`, fontSize: '64px', color: 'rgba(255,235,150,0.95)', textAlign: 'center', textShadow: '0 2px 8px rgba(0,0,0,0.6)' }}>
-        Merry Christmas to Piggy Zhou!
+        Merry Christmas to ZhouZhouXiaoMing!
       </div>
     </div>
   );
