@@ -1,9 +1,8 @@
-import { useState, useMemo, useRef, useEffect, Suspense, useCallback } from 'react';
-import type { MutableRefObject } from 'react';
+import { Component, useState, useMemo, useRef, useEffect, Suspense, useCallback } from 'react';
+import type { MutableRefObject, ReactNode } from 'react';
 import { Canvas, useFrame, useThree, extend } from '@react-three/fiber';
 import {
   OrbitControls,
-  Environment,
   PerspectiveCamera,
   shaderMaterial,
   Float,
@@ -16,6 +15,15 @@ import { MathUtils } from 'three';
 import * as random from 'maath/random';
 import { CrystalMusicBox } from './musicBox';
 import { WishSpectacle } from './WishSpectacle';
+
+// --- 设备环境检测（确保手机端 60fps 流畅运行、不爆显存） ---
+function detectMobile(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.innerWidth < 768 ||
+    /Mobi|Android|iPhone|iPad|iPod|MicroMessenger/i.test(navigator.userAgent)
+  );
+}
 
 // --- 视觉配置（梦幻粉色星河粒子体系） ---
 const CONFIG = {
@@ -34,19 +42,37 @@ const CONFIG = {
     softLilacLight: '#F0ABFC',
     warpPalette: ['#FFFFFF', '#FFE4F2', '#FF85C1', '#FF3D9A', '#E879F9', '#C4B5FD']
   },
-  counts: {
-    foliage: 18000,         // 粉色发光树身粒子
-    particleOrnaments: 2600,// 替代照片的星光粒子光团
-    ribbon: 1800,           // 环绕树身的粉色星尘光带
-    baseVortex: 3600,       // 树底星河漩涡光环粒子
-    lights: 420,            // 闪烁粉色星灯
-    warpStreaks: 2200,      // 穿越星河高速星轨
-    warpNebula: 1100,       // 穿越星河粉色星云尘埃
-    shootingStars: 6        // 夜空流星池数量
-  },
   tree: { height: 22, radius: 9.2 },
-  warpDuration: 3.6
+  warpDuration: 3.4
 };
+
+function getParticleCounts(isMobile: boolean) {
+  return isMobile
+    ? {
+        foliage: 7500,
+        particleOrnaments: 1100,
+        ribbon: 900,
+        baseVortex: 1600,
+        lights: 220,
+        warpStreaks: 900,
+        warpNebula: 420,
+        shootingStars: 4,
+        stars: 2400,
+        sparkles: 260
+      }
+    : {
+        foliage: 18000,
+        particleOrnaments: 2600,
+        ribbon: 1800,
+        baseVortex: 3600,
+        lights: 420,
+        warpStreaks: 2200,
+        warpNebula: 1100,
+        shootingStars: 6,
+        stars: 6000,
+        sparkles: 750
+      };
+}
 
 const PRESET_WISHES = [
   '愿所有美好如期而至',
@@ -55,7 +81,22 @@ const PRESET_WISHES = [
   '愿此刻星河温柔永存'
 ];
 
-// --- Shader Material 1: Foliage (支持自下而上的粉金许愿扫树光波 uWishScanY) ---
+// --- Postprocessing Error Boundary (防止低端移动 WebView 后期崩溃导致白/黑屏) ---
+class EffectsErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
+
+// --- Shader Material 1: Foliage (移动端安全 GLSL：零负数/零底数 pow，杜绝 NaN 黑屏) ---
 const FoliageMaterial = shaderMaterial(
   { uTime: 0, uProgress: 0, uPulse: 0, uWishScanY: -999.0 },
   `uniform float uTime;
@@ -71,7 +112,11 @@ const FoliageMaterial = shaderMaterial(
   varying float vScanGlow;
 
   float cubicInOut(float t) {
-    return t < 0.5 ? 4.0 * t * t * t : 0.5 * pow(2.0 * t - 2.0, 3.0) + 1.0;
+    if (t < 0.5) {
+      return 4.0 * t * t * t;
+    }
+    float f = 2.0 * t - 2.0;
+    return 0.5 * f * f * f + 1.0;
   }
 
   void main() {
@@ -82,10 +127,9 @@ const FoliageMaterial = shaderMaterial(
       sin(uTime * 1.4 + position.z * 0.4 + aRandom * 6.28)
     ) * 0.16;
 
-    float t = cubicInOut(uProgress);
+    float t = cubicInOut(clamp(uProgress, 0.0, 1.0));
     vec3 finalPos = mix(position, aTargetPos + noise, t);
 
-    // 许愿光束攀升时在树身激起的粉金能量扫光波
     float scanDist = abs(finalPos.y - uWishScanY);
     float scanWave = exp(-scanDist * scanDist * 0.16);
     vScanGlow = scanWave;
@@ -110,7 +154,8 @@ const FoliageMaterial = shaderMaterial(
     if (r > 0.5) discard;
 
     float core = exp(-r * r * 26.0);
-    float halo = pow(max(0.0, 1.0 - r * 2.0), 2.2);
+    float edge = max(0.0, 1.0 - r * 2.0);
+    float halo = edge * edge;
     float alpha = clamp((core * 0.95 + halo * 0.55) * (0.55 + 0.45 * vMix + vScanGlow * 0.4), 0.0, 1.0);
 
     vec3 baseCol = mix(vColor * 0.75, vColor * 1.45, vMix) * vSparkle;
@@ -121,7 +166,7 @@ const FoliageMaterial = shaderMaterial(
   }`
 );
 
-// --- Shader Material 2: Glowing Particle Ornaments (同步响应扫树充能光波) ---
+// --- Shader Material 2: Glowing Particle Ornaments (移动端安全 GLSL) ---
 const PinkStarOrbMaterial = shaderMaterial(
   { uTime: 0, uProgress: 0, uPulse: 0, uWishScanY: -999.0 },
   `uniform float uTime;
@@ -138,12 +183,16 @@ const PinkStarOrbMaterial = shaderMaterial(
   varying float vScanGlow;
 
   float cubicInOut(float t) {
-    return t < 0.5 ? 4.0 * t * t * t : 0.5 * pow(2.0 * t - 2.0, 3.0) + 1.0;
+    if (t < 0.5) {
+      return 4.0 * t * t * t;
+    }
+    float f = 2.0 * t - 2.0;
+    return 0.5 * f * f * f + 1.0;
   }
 
   void main() {
     vColor = aColor;
-    float t = cubicInOut(uProgress);
+    float t = cubicInOut(clamp(uProgress, 0.0, 1.0));
     vMix = t;
 
     float swirl = (1.0 - t) * 1.8 + sin(uTime * 0.7 + aPhase) * 0.08;
@@ -165,7 +214,7 @@ const PinkStarOrbMaterial = shaderMaterial(
     float twinkle = 0.65 + 0.55 * sin(uTime * 3.0 + aPhase * 5.0) + uPulse * 0.4 + scanWave * 1.3;
     vTwinkle = twinkle;
 
-    gl_PointSize = clamp((aSize * (0.85 + 0.35 * twinkle)) / max(-mvPosition.z, 1.0), 2.5, 48.0);
+    gl_PointSize = clamp((aSize * (0.85 + 0.35 * twinkle)) / max(-mvPosition.z, 1.0), 2.5, 44.0);
     gl_Position = projectionMatrix * mvPosition;
   }`,
   `varying vec3 vColor;
@@ -179,7 +228,8 @@ const PinkStarOrbMaterial = shaderMaterial(
     if (r > 0.5) discard;
 
     float core = exp(-r * r * 32.0);
-    float halo = pow(max(0.0, 1.0 - r * 2.0), 2.5);
+    float edge = max(0.0, 1.0 - r * 2.0);
+    float halo = edge * edge * sqrt(edge + 0.0001);
     float crossX = exp(-abs(uv.y) * 28.0) * exp(-abs(uv.x) * 6.5);
     float crossY = exp(-abs(uv.x) * 28.0) * exp(-abs(uv.y) * 6.5);
     float starFlare = (crossX + crossY) * 0.65;
@@ -194,7 +244,7 @@ const PinkStarOrbMaterial = shaderMaterial(
   }`
 );
 
-// --- Shader Material 3: Galaxy Nebula Dust ---
+// --- Shader Material 3: Galaxy Nebula Dust (移动端安全 GLSL) ---
 const NebulaDustMaterial = shaderMaterial(
   { uTime: 0, uOpacity: 1.0 },
   `uniform float uTime;
@@ -211,7 +261,7 @@ const NebulaDustMaterial = shaderMaterial(
     pos.y += cos(uTime * 0.8 + aPhase) * 0.8;
     vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
     vPulse = 0.7 + 0.3 * sin(uTime * 2.4 + aPhase * 3.0);
-    gl_PointSize = clamp((aSize * vPulse) / max(-mvPosition.z, 1.0), 2.0, 90.0);
+    gl_PointSize = clamp((aSize * vPulse) / max(-mvPosition.z, 1.0), 2.0, 72.0);
     gl_Position = projectionMatrix * mvPosition;
   }`,
   `uniform float uOpacity;
@@ -223,7 +273,8 @@ const NebulaDustMaterial = shaderMaterial(
     float r = length(uv);
     if (r > 0.5) discard;
 
-    float softGlow = pow(max(0.0, 1.0 - r * 2.0), 2.6);
+    float edge = max(0.0, 1.0 - r * 2.0);
+    float softGlow = edge * edge * edge;
     float center = exp(-r * r * 18.0) * 0.65;
     float alpha = (softGlow * 0.45 + center * 0.55) * uOpacity;
     vec3 col = vColor * (1.2 + 0.3 * vPulse) + vec3(1.0, 0.88, 0.96) * center;
@@ -232,7 +283,7 @@ const NebulaDustMaterial = shaderMaterial(
   }`
 );
 
-// --- Shader Material 4: Galaxy Base Vortex ---
+// --- Shader Material 4: Galaxy Base Vortex (移动端安全 GLSL) ---
 const GalaxyVortexMaterial = shaderMaterial(
   { uTime: 0, uProgress: 0, uPulse: 0, uWishWave: -10.0 },
   `uniform float uTime;
@@ -266,7 +317,7 @@ const GalaxyVortexMaterial = shaderMaterial(
     vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
 
     vBoost = 0.75 + 0.35 * ambientWave + uPulse * 0.45 + wishRipple * 2.1;
-    gl_PointSize = clamp((aSize * (0.85 + 0.35 * vBoost)) / max(-mvPosition.z, 1.0), 1.8, 34.0);
+    gl_PointSize = clamp((aSize * (0.85 + 0.35 * vBoost)) / max(-mvPosition.z, 1.0), 1.8, 32.0);
     gl_Position = projectionMatrix * mvPosition;
   }`,
   `varying vec3 vColor;
@@ -278,7 +329,8 @@ const GalaxyVortexMaterial = shaderMaterial(
     if (r > 0.5) discard;
 
     float core = exp(-r * r * 24.0);
-    float halo = pow(max(0.0, 1.0 - r * 2.0), 2.3);
+    float edge = max(0.0, 1.0 - r * 2.0);
+    float halo = edge * edge;
     float alpha = clamp((core * 0.9 + halo * 0.55) * 0.85, 0.0, 1.0);
     vec3 col = vColor * vBoost + vec3(1.0, 0.9, 0.97) * core * 0.7;
 
@@ -310,10 +362,12 @@ const getTreePosition = () => {
 // --- Component: Pink Luminous Foliage ---
 const Foliage = ({
   state,
+  count,
   musicPulseRef,
   wishScanYRef
 }: {
   state: 'CHAOS' | 'FORMED';
+  count: number;
   musicPulseRef: MutableRefObject<number>;
   wishScanYRef: MutableRefObject<number>;
 }) => {
@@ -322,7 +376,6 @@ const Foliage = ({
   >(null);
 
   const { positions, targetPositions, colors, randoms } = useMemo(() => {
-    const count = CONFIG.counts.foliage;
     const positions = new Float32Array(count * 3);
     const targetPositions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
@@ -361,7 +414,7 @@ const Foliage = ({
     }
 
     return { positions, targetPositions, colors, randoms };
-  }, []);
+  }, [count]);
 
   useFrame((rootState, delta) => {
     if (materialRef.current) {
@@ -390,10 +443,12 @@ const Foliage = ({
 // --- Component: Glowing Particle Ornaments ---
 const GlowingParticleOrnaments = ({
   state,
+  count,
   musicPulseRef,
   wishScanYRef
 }: {
   state: 'CHAOS' | 'FORMED';
+  count: number;
   musicPulseRef: MutableRefObject<number>;
   wishScanYRef: MutableRefObject<number>;
 }) => {
@@ -402,7 +457,6 @@ const GlowingParticleOrnaments = ({
   >(null);
 
   const { positions, targetPositions, colors, sizes, phases } = useMemo(() => {
-    const count = CONFIG.counts.particleOrnaments;
     const positions = new Float32Array(count * 3);
     const targetPositions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
@@ -413,7 +467,7 @@ const GlowingParticleOrnaments = ({
     const h = CONFIG.tree.height;
     const rBase = CONFIG.tree.radius;
 
-    const clusterCount = 260;
+    const clusterCount = Math.min(260, Math.floor(count / 5));
     const clusterCenters = Array.from({ length: clusterCount }, () => {
       const normalizedY = Math.random() * 0.96;
       const y = normalizedY * h - h / 2;
@@ -448,12 +502,12 @@ const GlowingParticleOrnaments = ({
       colors[i * 3 + 1] = chosenColor.g;
       colors[i * 3 + 2] = chosenColor.b;
 
-      sizes[i] = isCoreOrb ? 260 + Math.random() * 180 : 75 + Math.random() * 110;
+      sizes[i] = isCoreOrb ? 240 + Math.random() * 170 : 75 + Math.random() * 110;
       phases[i] = Math.random() * Math.PI * 2;
     }
 
     return { positions, targetPositions, colors, sizes, phases };
-  }, []);
+  }, [count]);
 
   useFrame((rootState, delta) => {
     if (materialRef.current) {
@@ -483,10 +537,12 @@ const GlowingParticleOrnaments = ({
 // --- Component: Pink Stardust Spiral Ribbon ---
 const PinkStardustRibbon = ({
   state,
+  count,
   musicPulseRef,
   wishScanYRef
 }: {
   state: 'CHAOS' | 'FORMED';
+  count: number;
   musicPulseRef: MutableRefObject<number>;
   wishScanYRef: MutableRefObject<number>;
 }) => {
@@ -496,7 +552,6 @@ const PinkStardustRibbon = ({
   const groupRef = useRef<THREE.Group>(null);
 
   const { positions, targetPositions, colors, sizes, phases } = useMemo(() => {
-    const count = CONFIG.counts.ribbon;
     const positions = new Float32Array(count * 3);
     const targetPositions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
@@ -538,7 +593,7 @@ const PinkStardustRibbon = ({
     }
 
     return { positions, targetPositions, colors, sizes, phases };
-  }, []);
+  }, [count]);
 
   useFrame((rootState, delta) => {
     if (materialRef.current) {
@@ -573,10 +628,12 @@ const PinkStardustRibbon = ({
 // --- Component: Galaxy Base Vortex ---
 const GalaxyBaseVortex = ({
   state,
+  count,
   musicPulseRef,
   wishRippleRef
 }: {
   state: 'CHAOS' | 'FORMED';
+  count: number;
   musicPulseRef: MutableRefObject<number>;
   wishRippleRef: MutableRefObject<number>;
 }) => {
@@ -587,7 +644,6 @@ const GalaxyBaseVortex = ({
   const ring2Ref = useRef<THREE.Mesh>(null);
 
   const attrs = useMemo(() => {
-    const count = CONFIG.counts.baseVortex;
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
     const radii = new Float32Array(count);
@@ -625,7 +681,7 @@ const GalaxyBaseVortex = ({
     }
 
     return { positions, colors, radii, angles, sizes, randoms };
-  }, []);
+  }, [count]);
 
   useFrame((rootState, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -710,9 +766,8 @@ interface MeteorState {
   color: THREE.Color;
 }
 
-const ShootingStars = () => {
+const ShootingStars = ({ count }: { count: number }) => {
   const groupRef = useRef<THREE.Group>(null);
-  const count = CONFIG.counts.shootingStars;
 
   const meteors = useMemo<MeteorState[]>(() => {
     const palette = ['#FFF5FA', '#FFD1E8', '#FF85C1', '#F0ABFC'];
@@ -815,19 +870,22 @@ const ShootingStars = () => {
   );
 };
 
-// --- Component: Fairy Lights ---
+// --- Component: Instanced Fairy Lights (420 Draw Calls -> 1 Draw Call，极大提升手机端帧率！) ---
 const FairyLights = ({
   state,
+  count,
   musicPulseRef
 }: {
   state: 'CHAOS' | 'FORMED';
+  count: number;
   musicPulseRef: MutableRefObject<number>;
 }) => {
-  const count = CONFIG.counts.lights;
-  const groupRef = useRef<THREE.Group>(null);
-  const geometry = useMemo(() => new THREE.SphereGeometry(0.85, 8, 8), []);
+  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const tmpColor = useMemo(() => new THREE.Color(), []);
 
   const data = useMemo(() => {
+    const palette = CONFIG.colors.lights.map((hex) => new THREE.Color(hex));
     return new Array(count).fill(0).map(() => {
       const chaosPos = new THREE.Vector3(
         (Math.random() - 0.5) * 64,
@@ -840,40 +898,45 @@ const FairyLights = ({
       const currentRadius = rBase * (1 - (y + h / 2) / h) + 0.35;
       const theta = Math.random() * Math.PI * 2;
       const targetPos = new THREE.Vector3(currentRadius * Math.cos(theta), y, currentRadius * Math.sin(theta));
-      const color = CONFIG.colors.lights[Math.floor(Math.random() * CONFIG.colors.lights.length)];
+      const baseColor = palette[Math.floor(Math.random() * palette.length)];
       const speed = 2.2 + Math.random() * 3.2;
-      return { chaosPos, targetPos, color, speed, currentPos: chaosPos.clone(), timeOffset: Math.random() * 100 };
+      return { chaosPos, targetPos, baseColor, speed, currentPos: chaosPos.clone(), timeOffset: Math.random() * 100 };
     });
   }, [count]);
 
   useFrame((stateObj, delta) => {
-    if (!groupRef.current) return;
+    const inst = meshRef.current;
+    if (!inst) return;
+    const dt = Math.min(delta, 0.05);
     const isFormed = state === 'FORMED';
     const time = stateObj.clock.elapsedTime;
-    const pulseBoost = musicPulseRef.current * 2.2;
-    groupRef.current.children.forEach((child, i) => {
-      const objData = data[i];
-      const target = isFormed ? objData.targetPos : objData.chaosPos;
-      objData.currentPos.lerp(target, delta * 2.0);
-      const mesh = child as THREE.Mesh;
-      mesh.position.copy(objData.currentPos);
-      const intensity = (Math.sin(time * objData.speed + objData.timeOffset) + 1) / 2;
-      if (mesh.material) {
-        (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = isFormed
-          ? 2.6 + intensity * 4.0 + pulseBoost
-          : 0.6;
-      }
-    });
+    const pulseBoost = musicPulseRef.current * 0.45;
+
+    for (let i = 0; i < data.length; i++) {
+      const obj = data[i];
+      const target = isFormed ? obj.targetPos : obj.chaosPos;
+      obj.currentPos.lerp(target, dt * 2.2);
+
+      const twinkle = 0.65 + 0.55 * ((Math.sin(time * obj.speed + obj.timeOffset) + 1) / 2);
+      const scale = isFormed ? 0.13 * (0.85 + twinkle * 0.4 + pulseBoost) : 0.09;
+
+      dummy.position.copy(obj.currentPos);
+      dummy.scale.setScalar(scale);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+
+      tmpColor.copy(obj.baseColor).multiplyScalar(isFormed ? 1.3 + twinkle * 1.4 + pulseBoost * 1.5 : 0.7);
+      inst.setColorAt(i, tmpColor);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
   });
 
   return (
-    <group ref={groupRef}>
-      {data.map((obj, i) => (
-        <mesh key={i} scale={[0.14, 0.14, 0.14]} geometry={geometry}>
-          <meshStandardMaterial color={obj.color} emissive={obj.color} emissiveIntensity={1} toneMapped={false} />
-        </mesh>
-      ))}
-    </group>
+    <instancedMesh ref={meshRef} args={[undefined, undefined, count]} frustumCulled={false}>
+      <sphereGeometry args={[0.85, 8, 8]} />
+      <meshBasicMaterial color="#FFFFFF" toneMapped={false} />
+    </instancedMesh>
   );
 };
 
@@ -923,8 +986,8 @@ const TopStar = ({
         color: CONFIG.colors.starCore,
         emissive: CONFIG.colors.starGlow,
         emissiveIntensity: 2.6,
-        roughness: 0.1,
-        metalness: 0.85,
+        roughness: 0.15,
+        metalness: 0.55,
         toneMapped: false
       }),
     []
@@ -955,7 +1018,7 @@ const TopStar = ({
       <Float speed={2.2} rotationIntensity={0.25} floatIntensity={0.25}>
         <mesh geometry={starGeometry} material={starMaterial} />
         <mesh ref={haloRef}>
-          <sphereGeometry args={[2.1, 20, 20]} />
+          <sphereGeometry args={[2.1, 18, 18]} />
           <meshBasicMaterial
             color="#FF69B4"
             transparent
@@ -969,36 +1032,55 @@ const TopStar = ({
   );
 };
 
-// --- Component: Dynamic Bloom Post-Processing (许愿触顶时增强泛光震撼力) ---
-const DynamicEffects = ({ bloomBoostRef }: { bloomBoostRef: MutableRefObject<number> }) => {
+// --- Component: Dynamic Bloom Post-Processing (multisampling=0 兼容 iOS/安卓 WebGL) ---
+const DynamicEffects = ({
+  bloomBoostRef,
+  isMobile
+}: {
+  bloomBoostRef: MutableRefObject<number>;
+  isMobile: boolean;
+}) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bloomRef = useRef<any>(null);
 
   useFrame(() => {
     if (bloomRef.current) {
-      bloomRef.current.intensity = 1.65 + bloomBoostRef.current * 0.9;
+      bloomRef.current.intensity = (isMobile ? 1.35 : 1.65) + bloomBoostRef.current * 0.85;
     }
   });
 
   return (
-    <EffectComposer>
-      <Bloom ref={bloomRef} luminanceThreshold={0.35} luminanceSmoothing={0.2} intensity={1.65} radius={0.68} mipmapBlur />
-      <Vignette eskil={false} offset={0.14} darkness={0.95} />
-    </EffectComposer>
+    <EffectsErrorBoundary>
+      <EffectComposer multisampling={0}>
+        <Bloom
+          ref={bloomRef}
+          luminanceThreshold={0.38}
+          luminanceSmoothing={0.2}
+          intensity={isMobile ? 1.35 : 1.65}
+          radius={isMobile ? 0.55 : 0.68}
+          mipmapBlur
+        />
+        <Vignette eskil={false} offset={0.14} darkness={0.9} />
+      </EffectComposer>
+    </EffectsErrorBoundary>
   );
 };
 
-// --- Component: Galaxy Warp Entrance ---
+// --- Component: Galaxy Warp Entrance (自适应竖屏手机镜头距离) ---
 const GalaxyWarpEntrance = ({
   warpKey,
+  streakCount,
+  nebulaCount,
   onArrive,
   onComplete
 }: {
   warpKey: number;
+  streakCount: number;
+  nebulaCount: number;
   onArrive: () => void;
   onComplete: () => void;
 }) => {
-  const { camera } = useThree();
+  const { camera, size } = useThree();
   const streakMeshRef = useRef<THREE.InstancedMesh>(null);
   const nebulaMatRef = useRef<THREE.ShaderMaterial & { uTime: number; uOpacity: number }>(null);
   const progressRef = useRef(0);
@@ -1006,22 +1088,25 @@ const GalaxyWarpEntrance = ({
   const completedRef = useRef(false);
   const dummy = useMemo(() => new THREE.Object3D(), []);
 
+  const isPortrait = size.width / Math.max(1, size.height) < 0.85;
+  const finalCamZ = isPortrait ? 86 : 62;
+  const finalCamY = isPortrait ? 10 : 8.5;
+
   useEffect(() => {
     progressRef.current = 0;
     arrivedRef.current = false;
     completedRef.current = false;
     camera.position.set(0, 15, 245);
-    camera.lookAt(0, 2, 0);
+    camera.lookAt(0, 1.5, 0);
     if (camera instanceof THREE.PerspectiveCamera) {
-      camera.fov = 78;
+      camera.fov = isPortrait ? 72 : 78;
       camera.updateProjectionMatrix();
     }
-  }, [warpKey, camera]);
+  }, [warpKey, camera, isPortrait]);
 
   const streakData = useMemo(() => {
-    const count = CONFIG.counts.warpStreaks;
     const palette = CONFIG.colors.warpPalette.map((hex) => new THREE.Color(hex));
-    return Array.from({ length: count }, (_, i) => {
+    return Array.from({ length: streakCount }, (_, i) => {
       const inMilkyBand = i % 3 !== 0;
       const angle = inMilkyBand
         ? (Math.random() > 0.5 ? 0.45 : Math.PI + 0.45) + (Math.random() - 0.5) * 1.15
@@ -1036,7 +1121,7 @@ const GalaxyWarpEntrance = ({
       const color = palette[Math.floor(Math.random() * palette.length)];
       return { x, y, z, speed, thickness, baseLength, color };
     });
-  }, []);
+  }, [streakCount]);
 
   useEffect(() => {
     if (!streakMeshRef.current) return;
@@ -1049,14 +1134,13 @@ const GalaxyWarpEntrance = ({
   }, [streakData]);
 
   const nebulaAttrs = useMemo(() => {
-    const count = CONFIG.counts.warpNebula;
-    const positions = new Float32Array(count * 3);
-    const colors = new Float32Array(count * 3);
-    const sizes = new Float32Array(count);
-    const phases = new Float32Array(count);
+    const positions = new Float32Array(nebulaCount * 3);
+    const colors = new Float32Array(nebulaCount * 3);
+    const sizes = new Float32Array(nebulaCount);
+    const phases = new Float32Array(nebulaCount);
     const palette = ['#FF4DA6', '#FF85C1', '#F0ABFC', '#C084FC', '#FFD1E8'].map((h) => new THREE.Color(h));
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < nebulaCount; i++) {
       const side = Math.random() > 0.5 ? 0.45 : Math.PI + 0.45;
       const angle = side + (Math.random() - 0.5) * 1.5;
       const radius = 14 + Math.random() * 44;
@@ -1068,11 +1152,11 @@ const GalaxyWarpEntrance = ({
       colors[i * 3] = c.r;
       colors[i * 3 + 1] = c.g;
       colors[i * 3 + 2] = c.b;
-      sizes[i] = 360 + Math.random() * 520;
+      sizes[i] = 320 + Math.random() * 460;
       phases[i] = Math.random() * Math.PI * 2;
     }
     return { positions, colors, sizes, phases };
-  }, []);
+  }, [nebulaCount]);
 
   useFrame((rootState, delta) => {
     const clampedDelta = Math.min(delta, 0.05);
@@ -1083,8 +1167,8 @@ const GalaxyWarpEntrance = ({
 
     if (p < 1 || !completedRef.current) {
       const easeOut = 1 - Math.pow(1 - p, 3.2);
-      const camZ = MathUtils.lerp(245, 62, easeOut);
-      const camY = MathUtils.lerp(15, 8.5, easeOut) + Math.sin(p * Math.PI) * 2.2;
+      const camZ = MathUtils.lerp(245, finalCamZ, easeOut);
+      const camY = MathUtils.lerp(15, finalCamY, easeOut) + Math.sin(p * Math.PI) * 2.2;
       const camX = Math.sin(p * Math.PI * 1.2) * (1 - p) * 6.5;
 
       camera.position.set(camX, camY, camZ);
@@ -1092,7 +1176,9 @@ const GalaxyWarpEntrance = ({
       camera.rotation.z += Math.sin(p * Math.PI) * 0.16;
 
       if (camera instanceof THREE.PerspectiveCamera) {
-        const targetFov = MathUtils.lerp(78, 45, easeOut);
+        const startFov = isPortrait ? 72 : 78;
+        const endFov = isPortrait ? 48 : 45;
+        const targetFov = MathUtils.lerp(startFov, endFov, easeOut);
         if (Math.abs(camera.fov - targetFov) > 0.01) {
           camera.fov = targetFov;
           camera.updateProjectionMatrix();
@@ -1143,7 +1229,7 @@ const GalaxyWarpEntrance = ({
 
   return (
     <group>
-      <instancedMesh ref={streakMeshRef} args={[undefined, undefined, CONFIG.counts.warpStreaks]} frustumCulled={false}>
+      <instancedMesh ref={streakMeshRef} args={[undefined, undefined, streakCount]} frustumCulled={false}>
         <boxGeometry args={[1, 1, 1]} />
         <meshBasicMaterial
           color="#FFFFFF"
@@ -1172,6 +1258,7 @@ const GalaxyWarpEntrance = ({
 // --- Main Scene Experience ---
 const Experience = ({
   sceneState,
+  isMobile,
   isWarping,
   warpKey,
   wishTrigger,
@@ -1188,6 +1275,7 @@ const Experience = ({
   onWishSummit
 }: {
   sceneState: 'CHAOS' | 'FORMED';
+  isMobile: boolean;
   isWarping: boolean;
   warpKey: number;
   wishTrigger: number;
@@ -1205,6 +1293,7 @@ const Experience = ({
 }) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const controlsRef = useRef<any>(null);
+  const counts = useMemo(() => getParticleCounts(isMobile), [isMobile]);
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -1217,7 +1306,7 @@ const Experience = ({
 
   return (
     <>
-      <PerspectiveCamera makeDefault position={[0, 15, 245]} fov={78} near={0.5} far={600} />
+      <PerspectiveCamera makeDefault position={[0, 15, 245]} fov={isMobile ? 72 : 78} near={0.5} far={600} />
       <OrbitControls
         ref={controlsRef}
         enabled={!isWarping}
@@ -1225,34 +1314,56 @@ const Experience = ({
         enablePan={false}
         enableZoom={true}
         minDistance={28}
-        maxDistance={128}
+        maxDistance={isMobile ? 160 : 128}
         autoRotate={!isWarping && sceneState === 'FORMED'}
         autoRotateSpeed={0.38}
         maxPolarAngle={Math.PI / 1.75}
       />
 
       <color attach="background" args={[CONFIG.colors.bg]} />
-      <Stars radius={140} depth={70} count={6000} factor={4.5} saturation={0.35} fade speed={1.2} />
-      <ShootingStars />
-      <Environment preset="night" background={false} />
+      <Stars radius={140} depth={70} count={counts.stars} factor={4.2} saturation={0.35} fade speed={1.2} />
+      <ShootingStars count={counts.shootingStars} />
 
-      <ambientLight intensity={0.45} color="#3B0A2A" />
-      <pointLight position={[28, 28, 28]} intensity={110} color={CONFIG.colors.warmPinkLight} />
-      <pointLight position={[-28, 12, -28]} intensity={65} color={CONFIG.colors.softLilacLight} />
-      <pointLight position={[0, -18, 16]} intensity={42} color="#FFE4F2" />
+      {/* 纯本地光源体系（彻底移除外部海外 HDRI Environment，避免手机端加载卡死） */}
+      <ambientLight intensity={0.65} color="#4A1238" />
+      <pointLight position={[28, 28, 28]} intensity={120} color={CONFIG.colors.warmPinkLight} />
+      <pointLight position={[-28, 12, -28]} intensity={75} color={CONFIG.colors.softLilacLight} />
+      <pointLight position={[0, -18, 16]} intensity={48} color="#FFE4F2" />
 
-      <GalaxyWarpEntrance warpKey={warpKey} onArrive={onWarpArrive} onComplete={onWarpComplete} />
+      <GalaxyWarpEntrance
+        warpKey={warpKey}
+        streakCount={counts.warpStreaks}
+        nebulaCount={counts.warpNebula}
+        onArrive={onWarpArrive}
+        onComplete={onWarpComplete}
+      />
 
       <group position={[0, 2.2, 0]}>
-        <Foliage state={sceneState} musicPulseRef={musicPulseRef} wishScanYRef={wishScanYRef} />
+        <Foliage state={sceneState} count={counts.foliage} musicPulseRef={musicPulseRef} wishScanYRef={wishScanYRef} />
         <Suspense fallback={null}>
-          <GlowingParticleOrnaments state={sceneState} musicPulseRef={musicPulseRef} wishScanYRef={wishScanYRef} />
-          <PinkStardustRibbon state={sceneState} musicPulseRef={musicPulseRef} wishScanYRef={wishScanYRef} />
-          <GalaxyBaseVortex state={sceneState} musicPulseRef={musicPulseRef} wishRippleRef={wishRippleRef} />
-          <FairyLights state={sceneState} musicPulseRef={musicPulseRef} />
+          <GlowingParticleOrnaments
+            state={sceneState}
+            count={counts.particleOrnaments}
+            musicPulseRef={musicPulseRef}
+            wishScanYRef={wishScanYRef}
+          />
+          <PinkStardustRibbon
+            state={sceneState}
+            count={counts.ribbon}
+            musicPulseRef={musicPulseRef}
+            wishScanYRef={wishScanYRef}
+          />
+          <GalaxyBaseVortex
+            state={sceneState}
+            count={counts.baseVortex}
+            musicPulseRef={musicPulseRef}
+            wishRippleRef={wishRippleRef}
+          />
+          <FairyLights state={sceneState} count={counts.lights} musicPulseRef={musicPulseRef} />
           <TopStar state={sceneState} musicPulseRef={musicPulseRef} starFlashRef={starFlashRef} />
           <WishSpectacle
             treeHeight={CONFIG.tree.height}
+            isMobile={isMobile}
             wishTrigger={wishTrigger}
             wishCount={wishCount}
             wishScanYRef={wishScanYRef}
@@ -1262,15 +1373,15 @@ const Experience = ({
             onWishSummit={onWishSummit}
           />
         </Suspense>
-        <Sparkles count={750} scale={54} size={9} speed={0.45} opacity={0.55} color="#FFB6D9" />
+        <Sparkles count={counts.sparkles} scale={54} size={9} speed={0.45} opacity={0.55} color="#FFB6D9" />
       </group>
 
-      <DynamicEffects bloomBoostRef={bloomBoostRef} />
+      <DynamicEffects bloomBoostRef={bloomBoostRef} isMobile={isMobile} />
     </>
   );
 };
 
-// --- Cursor Stardust Trail Overlay ---
+// --- Cursor Stardust Trail Overlay (仅在桌面端启用，节省手机渲染资源) ---
 const CursorStardust = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -1370,9 +1481,17 @@ function readGreetingFromUrl(): { toName: string; customMsg: string } {
 
 // --- App Entry ---
 export default function GrandTreeApp() {
+  const [isMobile, setIsMobile] = useState(() => detectMobile());
   const [sceneState, setSceneState] = useState<'CHAOS' | 'FORMED'>('CHAOS');
   const [isWarping, setIsWarping] = useState(true);
   const [warpKey, setWarpKey] = useState(0);
+
+  // 监听旋转屏幕或窗口变化
+  useEffect(() => {
+    const onResize = () => setIsMobile(detectMobile());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // 水晶八音盒
   const musicBoxRef = useRef<CrystalMusicBox | null>(null);
@@ -1453,9 +1572,9 @@ export default function GrandTreeApp() {
   }, []);
 
   const handleWishSummit = useCallback(() => {
-    wishRippleRef.current = 0; // 星河海啸波纹
-    starFlashRef.current = 1.0; // 树顶五角星超新星爆闪
-    setWishCount((c) => c + 1); // 永久点亮一颗环绕守护许愿星
+    wishRippleRef.current = 0;
+    starFlashRef.current = 1.0;
+    setWishCount((c) => c + 1);
     musicBoxRef.current?.playWishBurstChime();
 
     setWishBannerVisible(true);
@@ -1498,35 +1617,50 @@ export default function GrandTreeApp() {
   }, [shareUrl]);
 
   const buttonStyle: React.CSSProperties = {
-    padding: '11px 20px',
-    backgroundColor: 'rgba(35, 6, 26, 0.56)',
+    padding: isMobile ? '9px 14px' : '11px 20px',
+    backgroundColor: 'rgba(35, 6, 26, 0.58)',
     border: '1px solid rgba(255, 133, 193, 0.58)',
     borderRadius: '999px',
     color: '#FFD6EC',
     fontFamily: `'Noto Serif SC', Georgia, serif`,
-    fontSize: '12.5px',
+    fontSize: isMobile ? '11.5px' : '12.5px',
     fontWeight: 600,
-    letterSpacing: '1.8px',
+    letterSpacing: isMobile ? '1px' : '1.8px',
     textTransform: 'uppercase',
     cursor: 'pointer',
     backdropFilter: 'blur(8px)',
+    WebkitBackdropFilter: 'blur(8px)',
     boxShadow: '0 0 18px rgba(255, 92, 168, 0.22)',
-    transition: 'all 0.25s ease'
+    transition: 'all 0.25s ease',
+    whiteSpace: 'nowrap'
   };
 
   const pillButtonStyle: React.CSSProperties = {
     ...buttonStyle,
-    padding: '9px 16px',
-    fontSize: '12px',
-    letterSpacing: '1.2px',
+    padding: isMobile ? '8px 12px' : '9px 16px',
+    fontSize: isMobile ? '11.5px' : '12px',
+    letterSpacing: '1px',
     textTransform: 'none',
     display: 'flex',
     alignItems: 'center',
-    gap: '7px'
+    gap: '6px'
   };
 
   return (
-    <div style={{ width: '100vw', height: '100vh', backgroundColor: CONFIG.colors.bg, position: 'relative', overflow: 'hidden' }}>
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        width: '100%',
+        height: '100dvh',
+        backgroundColor: CONFIG.colors.bg,
+        overflow: 'hidden',
+        touchAction: 'none',
+        overscrollBehavior: 'none',
+        userSelect: 'none',
+        WebkitUserSelect: 'none'
+      }}
+    >
       <style>{`
         @keyframes wishBorderGlow {
           0%, 100% { box-shadow: 0 0 22px rgba(255, 92, 168, 0.48), inset 0 0 14px rgba(255, 226, 153, 0.16); }
@@ -1538,10 +1672,28 @@ export default function GrandTreeApp() {
         }
       `}</style>
 
-      <div style={{ width: '100%', height: '100%', position: 'absolute', top: 0, left: 0, zIndex: 1 }}>
-        <Canvas dpr={[1, 2]} gl={{ toneMapping: THREE.ReinhardToneMapping }} shadows>
+      <div style={{ width: '100%', height: '100%', position: 'absolute', inset: 0, zIndex: 1 }}>
+        <Canvas
+          dpr={isMobile ? [1, 1.5] : [1, 2]}
+          gl={{
+            antialias: !isMobile,
+            powerPreference: 'high-performance',
+            alpha: false,
+            toneMapping: THREE.ReinhardToneMapping
+          }}
+          onCreated={({ gl }) => {
+            gl.domElement.addEventListener(
+              'webglcontextlost',
+              (e) => {
+                e.preventDefault();
+              },
+              false
+            );
+          }}
+        >
           <Experience
             sceneState={sceneState}
+            isMobile={isMobile}
             isWarping={isWarping}
             warpKey={warpKey}
             wishTrigger={wishTrigger}
@@ -1560,33 +1712,34 @@ export default function GrandTreeApp() {
         </Canvas>
       </div>
 
-      <CursorStardust />
+      {!isMobile && <CursorStardust />}
 
       {/* 左上角：已点亮的守护许愿星徽章 */}
       {wishCount > 0 && (
         <div
           style={{
             position: 'absolute',
-            top: '24px',
-            left: '28px',
+            top: isMobile ? 'max(14px, env(safe-area-inset-top))' : '24px',
+            left: isMobile ? '14px' : '28px',
             zIndex: 20,
-            padding: '8px 16px',
+            padding: isMobile ? '7px 12px' : '8px 16px',
             borderRadius: '999px',
-            backgroundColor: 'rgba(42, 8, 34, 0.6)',
+            backgroundColor: 'rgba(42, 8, 34, 0.65)',
             border: '1px solid rgba(255, 226, 153, 0.55)',
             color: '#FFE8F5',
             fontFamily: `'Noto Serif SC', Georgia, serif`,
-            fontSize: '12px',
-            letterSpacing: '1.2px',
+            fontSize: isMobile ? '11px' : '12px',
+            letterSpacing: '1px',
             backdropFilter: 'blur(10px)',
+            WebkitBackdropFilter: 'blur(10px)',
             boxShadow: '0 0 20px rgba(255, 133, 193, 0.3)',
             display: 'flex',
             alignItems: 'center',
-            gap: '7px'
+            gap: '6px'
           }}
         >
           <span style={{ color: '#FFE299' }}>✦</span>
-          <span>已点亮 {wishCount} 颗守护许愿星</span>
+          <span>{isMobile ? `${wishCount} 颗许愿星` : `已点亮 ${wishCount} 颗守护许愿星`}</span>
         </div>
       )}
 
@@ -1594,11 +1747,11 @@ export default function GrandTreeApp() {
       <div
         style={{
           position: 'absolute',
-          top: '24px',
-          right: '28px',
+          top: isMobile ? 'max(14px, env(safe-area-inset-top))' : '24px',
+          right: isMobile ? '14px' : '28px',
           zIndex: 20,
           display: 'flex',
-          gap: '10px',
+          gap: '8px',
           alignItems: 'center'
         }}
       >
@@ -1611,7 +1764,7 @@ export default function GrandTreeApp() {
           }}
         >
           <span>{isMusicOn ? '🎵' : '🔇'}</span>
-          <span>{isMusicOn ? '八音盒播放中' : '开启八音盒'}</span>
+          <span>{isMobile ? (isMusicOn ? '音乐开' : '八音盒') : isMusicOn ? '八音盒播放中' : '开启八音盒'}</span>
         </button>
 
         <button
@@ -1626,37 +1779,38 @@ export default function GrandTreeApp() {
         </button>
       </div>
 
-      {/* 穹顶流光星愿仪式横幅（许愿触顶绽放时优雅浮现） */}
+      {/* 穹顶流光星愿仪式横幅 */}
       {wishBannerVisible && (
         <div
           style={{
             position: 'absolute',
-            top: '84px',
+            top: isMobile ? '68px' : '84px',
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 22,
             pointerEvents: 'none',
-            maxWidth: '86vw',
-            padding: '12px 28px',
+            maxWidth: '88vw',
+            padding: isMobile ? '10px 18px' : '12px 28px',
             borderRadius: '999px',
-            background: 'linear-gradient(135deg, rgba(62, 10, 48, 0.78), rgba(112, 18, 72, 0.68), rgba(56, 12, 62, 0.78))',
+            background: 'linear-gradient(135deg, rgba(62, 10, 48, 0.8), rgba(112, 18, 72, 0.7), rgba(56, 12, 62, 0.8))',
             border: '1px solid rgba(255, 220, 178, 0.78)',
             boxShadow: '0 0 34px rgba(255, 92, 168, 0.55), inset 0 0 18px rgba(255, 226, 153, 0.22)',
             color: '#FFF2FA',
             fontFamily: `'Noto Serif SC', Georgia, serif`,
-            fontSize: '15px',
-            letterSpacing: '2px',
+            fontSize: isMobile ? '13px' : '15px',
+            letterSpacing: isMobile ? '1px' : '2px',
             textAlign: 'center',
             textShadow: '0 0 14px rgba(255, 133, 193, 0.95)',
             backdropFilter: 'blur(12px)',
+            WebkitBackdropFilter: 'blur(12px)',
             animation: 'bannerFloat 0.65s ease forwards'
           }}
         >
-          <span style={{ color: '#FFE299', marginRight: '8px' }}>✦</span>
+          <span style={{ color: '#FFE299', marginRight: '6px' }}>✦</span>
           {activeWishText
             ? `星愿「${activeWishText}」已化作守护星辰永驻银河`
             : '你的星愿已于穹顶绽放，化作守护星辰永驻银河'}
-          <span style={{ color: '#FFE299', marginLeft: '8px' }}>✦</span>
+          <span style={{ color: '#FFE299', marginLeft: '6px' }}>✦</span>
         </div>
       )}
 
@@ -1665,25 +1819,27 @@ export default function GrandTreeApp() {
         <div
           style={{
             position: 'absolute',
-            bottom: '92px',
+            bottom: isMobile ? '84px' : '92px',
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 32,
             width: 'min(420px, 90vw)',
-            padding: '22px 24px',
+            padding: isMobile ? '18px' : '22px 24px',
             borderRadius: '22px',
-            background: 'linear-gradient(160deg, rgba(38, 7, 34, 0.88), rgba(22, 4, 24, 0.92))',
+            background: 'linear-gradient(160deg, rgba(38, 7, 34, 0.9), rgba(22, 4, 24, 0.94))',
             border: '1px solid rgba(255, 186, 224, 0.65)',
             boxShadow: '0 18px 50px rgba(0, 0, 0, 0.65), 0 0 40px rgba(255, 92, 168, 0.35)',
             backdropFilter: 'blur(16px)',
+            WebkitBackdropFilter: 'blur(16px)',
             color: '#FFEBF6',
-            fontFamily: `'Noto Serif SC', Georgia, serif`
+            fontFamily: `'Noto Serif SC', Georgia, serif`,
+            touchAction: 'auto'
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ color: '#FFE299', fontSize: '16px' }}>✦</span>
-              <span style={{ fontSize: '16px', fontWeight: 600, letterSpacing: '1.5px' }}>向粉色星河许下星愿</span>
+              <span style={{ fontSize: '15px', fontWeight: 600, letterSpacing: '1.5px' }}>向粉色星河许下星愿</span>
             </div>
             <button
               onClick={() => setShowWishModal(false)}
@@ -1702,7 +1858,6 @@ export default function GrandTreeApp() {
               if (e.key === 'Enter') handleLaunchWish();
             }}
             placeholder="写下你的圣诞愿望（可留空直接放飞星光）..."
-            autoFocus
             style={{
               width: '100%',
               boxSizing: 'border-box',
@@ -1712,20 +1867,19 @@ export default function GrandTreeApp() {
               border: '1px solid rgba(255, 168, 214, 0.55)',
               backgroundColor: 'rgba(10, 2, 14, 0.72)',
               color: '#FFF4FA',
-              fontSize: '13.5px',
+              fontSize: '14px',
               outline: 'none',
               fontFamily: `'Noto Serif SC', Georgia, serif`
             }}
           />
 
-          {/* 快捷浪漫预设愿望标签 */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px', marginBottom: '16px' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px', marginBottom: '14px' }}>
             {PRESET_WISHES.map((preset) => (
               <button
                 key={preset}
                 onClick={() => setWishInput(preset)}
                 style={{
-                  padding: '5px 11px',
+                  padding: '5px 10px',
                   borderRadius: '999px',
                   border: '1px solid rgba(255, 168, 214, 0.35)',
                   backgroundColor: wishInput === preset ? 'rgba(255, 92, 168, 0.35)' : 'rgba(255, 133, 193, 0.1)',
@@ -1762,17 +1916,18 @@ export default function GrandTreeApp() {
         </div>
       )}
 
-      {/* 右下角：许愿大招入口 + 重播星河 + 聚散切换 */}
+      {/* 底部控制栏（手机端自动居中适配安全区） */}
       <div
         style={{
           position: 'absolute',
-          bottom: '28px',
-          right: '28px',
+          bottom: isMobile ? 'max(18px, env(safe-area-inset-bottom))' : '28px',
+          right: isMobile ? '12px' : '28px',
+          left: isMobile ? '12px' : 'auto',
           zIndex: 15,
           display: 'flex',
           flexWrap: 'wrap',
-          justifyContent: 'flex-end',
-          gap: '10px',
+          justifyContent: isMobile ? 'center' : 'flex-end',
+          gap: isMobile ? '8px' : '10px',
           opacity: isWarping ? 0.35 : 1,
           transition: 'opacity 0.6s ease'
         }}
@@ -1790,16 +1945,22 @@ export default function GrandTreeApp() {
             animation: 'wishBorderGlow 2.8s ease-in-out infinite'
           }}
         >
-          ✦ 许个愿 Make a Wish
+          {isMobile ? '✦ 许个愿' : '✦ 许个愿 Make a Wish'}
         </button>
         <button onClick={handleReplayWarp} style={buttonStyle}>
-          Replay Galaxy
+          {isMobile ? '重播星河' : 'Replay Galaxy'}
         </button>
         <button
           onClick={() => setSceneState((s) => (s === 'CHAOS' ? 'FORMED' : 'CHAOS'))}
           style={buttonStyle}
         >
-          {sceneState === 'CHAOS' ? 'Assemble Tree' : 'Disperse'}
+          {isMobile
+            ? sceneState === 'CHAOS'
+              ? '聚合圣诞树'
+              : '星尘散开'
+            : sceneState === 'CHAOS'
+              ? 'Assemble Tree'
+              : 'Disperse'}
         </button>
       </div>
 
@@ -1808,18 +1969,21 @@ export default function GrandTreeApp() {
         <div
           style={{
             position: 'absolute',
-            top: '76px',
-            right: '28px',
+            top: isMobile ? '64px' : '76px',
+            right: isMobile ? '50%' : '28px',
+            transform: isMobile ? 'translateX(50%)' : 'none',
             zIndex: 30,
-            width: '310px',
-            padding: '20px',
+            width: 'min(310px, 88vw)',
+            padding: '18px 20px',
             borderRadius: '18px',
-            backgroundColor: 'rgba(28, 6, 24, 0.84)',
+            backgroundColor: 'rgba(28, 6, 24, 0.9)',
             border: '1px solid rgba(255, 148, 204, 0.55)',
             boxShadow: '0 12px 40px rgba(0, 0, 0, 0.55), 0 0 28px rgba(255, 92, 168, 0.25)',
             backdropFilter: 'blur(14px)',
+            WebkitBackdropFilter: 'blur(14px)',
             color: '#FFE6F3',
-            fontFamily: `'Noto Serif SC', Georgia, serif`
+            fontFamily: `'Noto Serif SC', Georgia, serif`,
+            touchAction: 'auto'
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
@@ -1850,7 +2014,7 @@ export default function GrandTreeApp() {
               border: '1px solid rgba(255, 148, 204, 0.45)',
               backgroundColor: 'rgba(12, 2, 14, 0.65)',
               color: '#FFF0F7',
-              fontSize: '13px',
+              fontSize: '14px',
               outline: 'none'
             }}
           />
@@ -1872,7 +2036,7 @@ export default function GrandTreeApp() {
               border: '1px solid rgba(255, 148, 204, 0.45)',
               backgroundColor: 'rgba(12, 2, 14, 0.65)',
               color: '#FFF0F7',
-              fontSize: '13px',
+              fontSize: '14px',
               outline: 'none'
             }}
           />
@@ -1900,15 +2064,15 @@ export default function GrandTreeApp() {
         style={{
           position: 'absolute',
           left: '50%',
-          bottom: '13%',
+          bottom: isMobile ? '14%' : '13%',
           transform: 'translateX(-50%)',
           width: '90%',
           maxWidth: '920px',
           zIndex: 11,
           pointerEvents: 'none',
           fontFamily: hasCJK ? `'Noto Serif SC', 'Great Vibes', serif` : `'Great Vibes', cursive, serif`,
-          fontSize: hasCJK ? 'clamp(28px, 4.4vw, 48px)' : 'clamp(40px, 5.5vw, 66px)',
-          letterSpacing: hasCJK ? '4px' : '1px',
+          fontSize: hasCJK ? 'clamp(24px, 5vw, 48px)' : 'clamp(36px, 7.5vw, 66px)',
+          letterSpacing: hasCJK ? '3px' : '1px',
           color: 'rgba(255, 228, 244, 0.96)',
           textAlign: 'center',
           textShadow: '0 0 18px rgba(255, 92, 168, 0.88), 0 0 40px rgba(255, 46, 147, 0.58)',

@@ -27,7 +27,8 @@ const WishSpectacleParticleMaterial = shaderMaterial(
     if (r > 0.5) discard;
 
     float core = exp(-r * r * 30.0);
-    float halo = pow(max(0.0, 1.0 - r * 2.0), 2.1);
+    float edge = max(0.0, 1.0 - r * 2.0);
+    float halo = edge * edge;
     float crossX = exp(-abs(uv.y) * 28.0) * exp(-abs(uv.x) * 5.2);
     float crossY = exp(-abs(uv.x) * 28.0) * exp(-abs(uv.y) * 5.2);
     float flare = (crossX + crossY) * 0.78;
@@ -62,7 +63,8 @@ const AuroraCurtainMaterial = shaderMaterial(
     // 纵向柔和极光柱纹理
     float rays = 0.55 + 0.45 * sin(vUv.x * 26.0 + uTime * 1.1 + sin(vUv.x * 9.0 - uTime * 0.6) * 2.0);
     float shimmer = 0.65 + 0.35 * sin(vUv.x * 48.0 - uTime * 2.2);
-    float verticalFade = smoothstep(0.0, 0.28, vUv.y) * pow(max(0.0, 1.0 - vUv.y), 1.45);
+    float vFadeTop = max(0.0, 1.0 - vUv.y);
+    float verticalFade = smoothstep(0.0, 0.28, vUv.y) * vFadeTop * sqrt(vFadeTop + 0.0001);
     float edgeFade = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
 
     vec3 cBottom = vec3(1.0, 0.32, 0.68);   // 璀璨樱桃粉
@@ -128,6 +130,7 @@ interface OrbitStarDef {
 
 export interface WishSpectacleProps {
   treeHeight: number;
+  isMobile: boolean;
   wishTrigger: number;
   wishCount: number;
   wishScanYRef: MutableRefObject<number>;
@@ -139,6 +142,7 @@ export interface WishSpectacleProps {
 
 export function WishSpectacle({
   treeHeight,
+  isMobile,
   wishTrigger,
   wishCount,
   wishScanYRef,
@@ -239,8 +243,8 @@ export function WishSpectacle({
     return { positions, colors, sizes };
   }, [trailCount]);
 
-  // --- Stage 3 Multi-Layer Supernova & Willow Cascade Particles (650) ---
-  const burstCount = 650;
+  // --- Stage 3 Multi-Layer Supernova & Willow Cascade Particles ---
+  const burstCount = isMobile ? 320 : 650;
   const burstBuf = useMemo(() => {
     const positions = new Float32Array(burstCount * 3);
     const velocities = new Float32Array(burstCount * 3);
@@ -250,15 +254,17 @@ export function WishSpectacle({
     const sizes = new Float32Array(burstCount);
     const palette = ['#FFFFFF', '#FFE8F5', '#FF85C1', '#FF2E93', '#FFD89B', '#E879F9'].map((h) => new THREE.Color(h));
 
+    const l1 = Math.floor(burstCount * 0.58);
+    const l2 = Math.floor(burstCount * 0.82);
     for (let i = 0; i < burstCount; i++) {
       const c = palette[i % palette.length];
       colors[i * 3] = c.r;
       colors[i * 3 + 1] = c.g;
       colors[i * 3 + 2] = c.b;
-      sizes[i] = i < 380 ? 120 + Math.random() * 230 : i < 530 ? 200 + Math.random() * 220 : 150 + Math.random() * 190;
+      sizes[i] = i < l1 ? 120 + Math.random() * 230 : i < l2 ? 200 + Math.random() * 220 : 150 + Math.random() * 190;
     }
     return { positions, velocities, drags, gravities, colors, sizes };
-  }, []);
+  }, [burstCount]);
 
   // --- Stage 4 Persistent Orbiting Guardian Wish Stars (up to 16) ---
   const orbitingStars = useMemo<OrbitStarDef[]>(() => {
@@ -286,13 +292,16 @@ export function WishSpectacle({
     };
     onChargeStart();
 
-    // Prepare 650 multi-layer supernova velocities
+    // Prepare multi-layer supernova velocities
+    const l1 = Math.floor(burstCount * 0.58);
+    const l2 = Math.floor(burstCount * 0.82);
+    const ringCount = Math.max(1, burstCount - l2);
     for (let i = 0; i < burstCount; i++) {
       burstBuf.positions[i * 3] = 0;
       burstBuf.positions[i * 3 + 1] = starTopY;
       burstBuf.positions[i * 3 + 2] = 0;
 
-      if (i < 380) {
+      if (i < l1) {
         // Layer 1: Chrysanthemum spherical willow cascade
         const theta = Math.random() * Math.PI * 2;
         const phi = Math.acos(2 * Math.random() - 1);
@@ -302,7 +311,7 @@ export function WishSpectacle({
         burstBuf.velocities[i * 3 + 2] = speed * Math.sin(phi) * Math.sin(theta);
         burstBuf.drags[i] = 0.964;
         burstBuf.gravities[i] = 3.2;
-      } else if (i < 530) {
+      } else if (i < l2) {
         // Layer 2: Floating golden-pink slow-motion stardust bokeh
         const theta = Math.random() * Math.PI * 2;
         const phi = Math.acos(2 * Math.random() - 1);
@@ -314,7 +323,7 @@ export function WishSpectacle({
         burstBuf.gravities[i] = 1.1;
       } else {
         // Layer 3: Equatorial Saturn crown explosion ring
-        const theta = ((i - 530) / 120) * Math.PI * 2 + (Math.random() - 0.5) * 0.15;
+        const theta = ((i - l2) / ringCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.15;
         const speed = 13.5 + Math.random() * 9.5;
         burstBuf.velocities[i * 3] = Math.cos(theta) * speed;
         burstBuf.velocities[i * 3 + 1] = (Math.random() - 0.5) * 2.6;
@@ -323,7 +332,7 @@ export function WishSpectacle({
         burstBuf.gravities[i] = 1.6;
       }
     }
-  }, [wishTrigger, burstBuf, starTopY, onChargeStart]);
+  }, [wishTrigger, burstCount, burstBuf, starTopY, onChargeStart]);
 
   useFrame((rootState, delta) => {
     const dt = Math.min(delta, 0.05);
