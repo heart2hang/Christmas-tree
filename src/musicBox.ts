@@ -112,6 +112,7 @@ export class CrystalMusicBox {
   private delayBus: GainNode | null = null;
   private isPlaying = false;
   private timerId: number | null = null;
+  private handoffTimerId: number | null = null;
   private noteIndex = 0;
   private onBeat: BeatCallback | null = null;
   private readonly beatSeconds = 0.44; // Gentle dreamy tempo (~136 eighth-feel / ~68 lullaby feel)
@@ -247,6 +248,10 @@ export class CrystalMusicBox {
       window.clearTimeout(this.timerId);
       this.timerId = null;
     }
+    if (this.handoffTimerId !== null) {
+      window.clearTimeout(this.handoffTimerId);
+      this.handoffTimerId = null;
+    }
   }
 
   public toggle(): boolean {
@@ -256,6 +261,123 @@ export class CrystalMusicBox {
     }
     this.start();
     return true;
+  }
+
+  // Bespoke 3.4s Galaxy Warp Entrance Soundtrack:
+  // Cosmic warm synth pad swell + filtered stardust whoosh + ascending crystal harp arpeggio
+  // + luminous arrival major-9th bell bloom -> seamless handoff into Christmas Music Box!
+  public playGalaxyWarpTheme(autoContinueMusicBox = true) {
+    const ctx = this.ensureContext();
+    if (!this.masterGain || !this.delayBus) return;
+
+    // Pause any running music-box loop during the 3.4s warp soundtrack
+    if (this.timerId !== null) {
+      window.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+    if (this.handoffTimerId !== null) {
+      window.clearTimeout(this.handoffTimerId);
+      this.handoffTimerId = null;
+    }
+
+    const now = ctx.currentTime;
+
+    // 1. Deep Cosmic Hyperspace Synth Pad (C3 + G3 + D4 warm open fifths with sweeping low-pass filter)
+    const padFilter = ctx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.setValueAtTime(220, now);
+    padFilter.frequency.exponentialRampToValueAtTime(2400, now + 2.35);
+    padFilter.frequency.exponentialRampToValueAtTime(700, now + 3.8);
+    padFilter.Q.value = 1.6;
+
+    const padGain = ctx.createGain();
+    padGain.gain.setValueAtTime(0.0001, now);
+    padGain.gain.linearRampToValueAtTime(0.18, now + 0.9);
+    padGain.gain.setValueAtTime(0.18, now + 2.3);
+    padGain.gain.exponentialRampToValueAtTime(0.0001, now + 4.1);
+
+    padFilter.connect(padGain);
+    padGain.connect(this.masterGain);
+    padGain.connect(this.delayBus);
+
+    const padFreqs = [130.81, 196.0, 261.63, 293.66]; // C3, G3, C4, D4
+    padFreqs.forEach((f, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(f * 0.985, now);
+      osc.frequency.exponentialRampToValueAtTime(f, now + 1.2);
+      const voiceGain = ctx.createGain();
+      voiceGain.gain.value = i === 0 ? 0.38 : 0.22;
+      osc.connect(voiceGain);
+      voiceGain.connect(padFilter);
+      osc.start(now);
+      osc.stop(now + 4.2);
+    });
+
+    // 2. Soft Silky Stardust Warp Whoosh (band-pass filtered white noise sweeping upward)
+    const noiseLen = Math.floor(ctx.sampleRate * 3.0);
+    const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+    const channelData = noiseBuf.getChannelData(0);
+    for (let i = 0; i < noiseLen; i++) {
+      channelData[i] = Math.random() * 2 - 1;
+    }
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = noiseBuf;
+
+    const whooshFilter = ctx.createBiquadFilter();
+    whooshFilter.type = 'bandpass';
+    whooshFilter.Q.value = 2.4;
+    whooshFilter.frequency.setValueAtTime(320, now);
+    whooshFilter.frequency.exponentialRampToValueAtTime(2200, now + 1.65);
+    whooshFilter.frequency.exponentialRampToValueAtTime(520, now + 2.9);
+
+    const whooshGain = ctx.createGain();
+    whooshGain.gain.setValueAtTime(0.0001, now);
+    whooshGain.gain.linearRampToValueAtTime(0.055, now + 1.2);
+    whooshGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.95);
+
+    noiseSrc.connect(whooshFilter);
+    whooshFilter.connect(whooshGain);
+    whooshGain.connect(this.masterGain);
+    noiseSrc.start(now);
+    noiseSrc.stop(now + 3.0);
+
+    // 3. Ascending Starlight Harp Cascade synced to flying through the Milky Way (0.15s -> 2.15s)
+    const warpRun = [
+      { f: N.G4, t: 0.15, v: 0.1 },
+      { f: N.C5, t: 0.34, v: 0.12 },
+      { f: N.D5, t: 0.52, v: 0.13 },
+      { f: N.E5, t: 0.7, v: 0.14 },
+      { f: N.G5, t: 0.88, v: 0.15 },
+      { f: N.A5, t: 1.06, v: 0.15 },
+      { f: N.B5, t: 1.24, v: 0.16 },
+      { f: N.C6, t: 1.44, v: 0.17 },
+      { f: N.D6, t: 1.64, v: 0.17 },
+      { f: N.E6, t: 1.84, v: 0.18 },
+      { f: N.G6, t: 2.06, v: 0.19 }
+    ];
+    warpRun.forEach((n) => {
+      this.playTine(n.f, n.v, 1.9, n.t);
+    });
+
+    // 4. Grand Luminous Arrival Chord right as the pink Christmas tree blooms (2.35s)
+    const arrivalChord = [N.C5, N.G5, N.B5, N.D6, N.E6, N.G6];
+    arrivalChord.forEach((f, idx) => {
+      this.playTine(f, 0.16, 3.0, 2.35 + idx * 0.032);
+    });
+    this.onBeat?.(1.0);
+
+    // 5. Seamlessly hand off into the Christmas Music Box medley once warp finishes
+    if (autoContinueMusicBox) {
+      this.isPlaying = true;
+      this.noteIndex = 0;
+      this.handoffTimerId = window.setTimeout(() => {
+        this.handoffTimerId = null;
+        if (this.isPlaying) {
+          this.scheduleNext();
+        }
+      }, 3650);
+    }
   }
 
   // Stage 1: Gathering shimmer chord when the base starlight sigil charges
