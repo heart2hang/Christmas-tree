@@ -258,26 +258,44 @@ export class CrystalMusicBox {
     return true;
   }
 
-  // Magical ascending crystal harp arpeggio when launching a wish
-  public playWishLaunchChime() {
+  // Stage 1: Gathering shimmer chord when the base starlight sigil charges
+  public playWishChargeSound() {
     if (!this.isPlaying && !this.ctx) return;
     try {
-      const notes = [N.C5, N.E5, N.G5, N.B5, N.D6, N.E6];
-      notes.forEach((f, idx) => {
-        this.playTine(f, 0.13, 1.3, idx * 0.065);
+      const gather = [N.G4, N.C5, N.D5, N.G5];
+      gather.forEach((f, idx) => {
+        this.playTine(f, 0.11, 1.5, idx * 0.11);
       });
     } catch {
       // ignore audio context errors
     }
   }
 
-  // Sparkling chord bloom when a wish strikes the top star
+  // Stage 2: Magical ascending crystal harp cascade during twin-helix ascent
+  public playWishLaunchChime() {
+    if (!this.isPlaying && !this.ctx) return;
+    try {
+      const notes = [N.C5, N.D5, N.E5, N.G5, N.A5, N.B5, N.C6, N.D6, N.E6, N.G6];
+      notes.forEach((f, idx) => {
+        this.playTine(f, 0.12 + idx * 0.008, 1.45, idx * 0.085);
+      });
+    } catch {
+      // ignore audio context errors
+    }
+  }
+
+  // Stage 3: Lush supernova major-9th celesta chord + cascading sparkle rain on summit burst
   public playWishBurstChime() {
     if (!this.isPlaying && !this.ctx) return;
     try {
-      const chord = [N.C6, N.E6, N.G6];
+      const chord = [N.C5, N.G5, N.B5, N.D6, N.E6, N.G6];
       chord.forEach((f, idx) => {
-        this.playTine(f, 0.16, 2.4, idx * 0.035);
+        this.playTine(f, 0.17, 2.9, idx * 0.028);
+      });
+      // Delicate sparkling starlight waterfall tail
+      const rain = [N.G6, N.E6, N.D6, N.C6, N.B5, N.G5];
+      rain.forEach((f, idx) => {
+        this.playTine(f, 0.085, 1.8, 0.45 + idx * 0.12);
       });
     } catch {
       // ignore audio context errors

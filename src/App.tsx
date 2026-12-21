@@ -16,6 +16,7 @@ import { MathUtils } from 'three';
 import * as random from 'maath/random';
 import { GestureRecognizer, FilesetResolver, DrawingUtils } from "@mediapipe/tasks-vision";
 import { CrystalMusicBox } from './musicBox';
+import { WishSpectacle } from './WishSpectacle';
 
 // --- 视觉配置（梦幻粉色星河粒子体系） ---
 const CONFIG = {
@@ -42,25 +43,33 @@ const CONFIG = {
     lights: 420,            // 闪烁粉色星灯
     warpStreaks: 2200,      // 穿越星河高速星轨
     warpNebula: 1100,       // 穿越星河粉色星云尘埃
-    shootingStars: 6,       // 夜空流星池数量
-    wishBurstPerWish: 240   // 每次许愿触顶星爆粒子数
+    shootingStars: 6        // 夜空流星池数量
   },
   tree: { height: 22, radius: 9.2 },
   warpDuration: 3.6
 };
 
-// --- Shader Material 1: Foliage (梦幻粉色渐变发光树叶粒子) ---
+const PRESET_WISHES = [
+  '愿所有美好如期而至',
+  '愿所爱之人平安喜乐',
+  '愿新的一年闪闪发光',
+  '愿此刻星河温柔永存'
+];
+
+// --- Shader Material 1: Foliage (支持自下而上的粉金许愿扫树光波 uWishScanY) ---
 const FoliageMaterial = shaderMaterial(
-  { uTime: 0, uProgress: 0, uPulse: 0 },
+  { uTime: 0, uProgress: 0, uPulse: 0, uWishScanY: -999.0 },
   `uniform float uTime;
   uniform float uProgress;
   uniform float uPulse;
+  uniform float uWishScanY;
   attribute vec3 aTargetPos;
   attribute vec3 aColor;
   attribute float aRandom;
   varying vec3 vColor;
   varying float vMix;
   varying float vSparkle;
+  varying float vScanGlow;
 
   float cubicInOut(float t) {
     return t < 0.5 ? 4.0 * t * t * t : 0.5 * pow(2.0 * t - 2.0, 3.0) + 1.0;
@@ -76,17 +85,25 @@ const FoliageMaterial = shaderMaterial(
 
     float t = cubicInOut(uProgress);
     vec3 finalPos = mix(position, aTargetPos + noise, t);
+
+    // 许愿光束攀升时在树身激起的粉金能量扫光波
+    float scanDist = abs(finalPos.y - uWishScanY);
+    float scanWave = exp(-scanDist * scanDist * 0.16);
+    vScanGlow = scanWave;
+    finalPos.xz *= (1.0 + scanWave * 0.065);
+
     vec4 mvPosition = modelViewMatrix * vec4(finalPos, 1.0);
 
     float twinkle = 0.72 + 0.48 * sin(uTime * (2.2 + aRandom * 3.5) + aRandom * 31.4);
-    vSparkle = twinkle + uPulse * 0.25;
-    gl_PointSize = clamp((58.0 * (0.75 + aRandom * 0.95) * (0.85 + 0.25 * vSparkle)) / max(-mvPosition.z, 1.0), 1.5, 22.0);
+    vSparkle = twinkle + uPulse * 0.25 + scanWave * 1.45;
+    gl_PointSize = clamp((58.0 * (0.75 + aRandom * 0.95) * (0.85 + 0.25 * vSparkle + scanWave * 0.55)) / max(-mvPosition.z, 1.0), 1.5, 28.0);
     gl_Position = projectionMatrix * mvPosition;
     vMix = t;
   }`,
   `varying vec3 vColor;
   varying float vMix;
   varying float vSparkle;
+  varying float vScanGlow;
 
   void main() {
     vec2 uv = gl_PointCoord - vec2(0.5);
@@ -95,21 +112,23 @@ const FoliageMaterial = shaderMaterial(
 
     float core = exp(-r * r * 26.0);
     float halo = pow(max(0.0, 1.0 - r * 2.0), 2.2);
-    float alpha = (core * 0.95 + halo * 0.55) * (0.55 + 0.45 * vMix);
+    float alpha = clamp((core * 0.95 + halo * 0.55) * (0.55 + 0.45 * vMix + vScanGlow * 0.4), 0.0, 1.0);
 
-    vec3 glowColor = mix(vColor * 0.75, vColor * 1.45, vMix) * vSparkle;
-    glowColor += vec3(1.0, 0.88, 0.96) * core * 0.85;
+    vec3 baseCol = mix(vColor * 0.75, vColor * 1.45, vMix) * vSparkle;
+    vec3 goldPink = vec3(1.0, 0.88, 0.72) * vScanGlow * 1.35;
+    vec3 glowColor = baseCol + goldPink + vec3(1.0, 0.88, 0.96) * core * 0.85;
 
     gl_FragColor = vec4(glowColor, alpha);
   }`
 );
 
-// --- Shader Material 2: Glowing Particle Ornaments (粉色发光星光粒子团) ---
+// --- Shader Material 2: Glowing Particle Ornaments (同步响应扫树充能光波) ---
 const PinkStarOrbMaterial = shaderMaterial(
-  { uTime: 0, uProgress: 0, uPulse: 0 },
+  { uTime: 0, uProgress: 0, uPulse: 0, uWishScanY: -999.0 },
   `uniform float uTime;
   uniform float uProgress;
   uniform float uPulse;
+  uniform float uWishScanY;
   attribute vec3 aTargetPos;
   attribute vec3 aColor;
   attribute float aSize;
@@ -117,6 +136,7 @@ const PinkStarOrbMaterial = shaderMaterial(
   varying vec3 vColor;
   varying float vTwinkle;
   varying float vMix;
+  varying float vScanGlow;
 
   float cubicInOut(float t) {
     return t < 0.5 ? 4.0 * t * t * t : 0.5 * pow(2.0 * t - 2.0, 3.0) + 1.0;
@@ -137,17 +157,22 @@ const PinkStarOrbMaterial = shaderMaterial(
     );
 
     vec3 finalPos = mix(position, targetSwirled, t);
+    float scanDist = abs(finalPos.y - uWishScanY);
+    float scanWave = exp(-scanDist * scanDist * 0.14);
+    vScanGlow = scanWave;
+
     vec4 mvPosition = modelViewMatrix * vec4(finalPos, 1.0);
 
-    float twinkle = 0.65 + 0.55 * sin(uTime * 3.0 + aPhase * 5.0) + uPulse * 0.4;
+    float twinkle = 0.65 + 0.55 * sin(uTime * 3.0 + aPhase * 5.0) + uPulse * 0.4 + scanWave * 1.3;
     vTwinkle = twinkle;
 
-    gl_PointSize = clamp((aSize * (0.85 + 0.35 * twinkle)) / max(-mvPosition.z, 1.0), 2.5, 44.0);
+    gl_PointSize = clamp((aSize * (0.85 + 0.35 * twinkle)) / max(-mvPosition.z, 1.0), 2.5, 48.0);
     gl_Position = projectionMatrix * mvPosition;
   }`,
   `varying vec3 vColor;
   varying float vTwinkle;
   varying float vMix;
+  varying float vScanGlow;
 
   void main() {
     vec2 uv = gl_PointCoord - vec2(0.5);
@@ -161,14 +186,16 @@ const PinkStarOrbMaterial = shaderMaterial(
     float starFlare = (crossX + crossY) * 0.65;
 
     float intensity = core * 1.3 + halo * 0.65 + starFlare * 0.85;
-    vec3 col = vColor * (1.05 + 0.45 * vMix) * vTwinkle + vec3(1.0, 0.92, 0.98) * (core + starFlare * 0.5);
+    vec3 col = vColor * (1.05 + 0.45 * vMix) * vTwinkle
+             + vec3(1.0, 0.9, 0.72) * vScanGlow * 1.15
+             + vec3(1.0, 0.92, 0.98) * (core + starFlare * 0.5);
     float alpha = clamp(intensity * (0.75 + 0.25 * vTwinkle), 0.0, 1.0);
 
     gl_FragColor = vec4(col, alpha);
   }`
 );
 
-// --- Shader Material 3: Galaxy Nebula Dust (星河穿越粉色星云雾团) ---
+// --- Shader Material 3: Galaxy Nebula Dust ---
 const NebulaDustMaterial = shaderMaterial(
   { uTime: 0, uOpacity: 1.0 },
   `uniform float uTime;
@@ -206,7 +233,7 @@ const NebulaDustMaterial = shaderMaterial(
   }`
 );
 
-// --- Shader Material 4: Galaxy Base Vortex (树底星河漩涡底座 + 扩散光波涟漪) ---
+// --- Shader Material 4: Galaxy Base Vortex ---
 const GalaxyVortexMaterial = shaderMaterial(
   { uTime: 0, uProgress: 0, uPulse: 0, uWishWave: -10.0 },
   `uniform float uTime;
@@ -223,26 +250,24 @@ const GalaxyVortexMaterial = shaderMaterial(
 
   void main() {
     vColor = aColor;
-    // 内圈转得快、外圈转得慢的真实星系差分旋转
     float angularSpeed = 0.14 + 0.36 / (1.0 + aRadius * 0.25);
     float angle = aAngle + uTime * angularSpeed;
     float spread = mix(1.55, 1.0, uProgress);
     float r = aRadius * spread;
 
-    // 持续向外扩散的柔和星河涟漪 + 许愿触顶触发的强烈冲击波
     float ambientWave = 0.5 + 0.5 * sin(r * 0.7 - uTime * 2.4);
     float wishWaveDist = abs(r - uWishWave);
-    float wishRipple = exp(-wishWaveDist * wishWaveDist * 0.28);
+    float wishRipple = exp(-wishWaveDist * wishWaveDist * 0.22);
 
     float yOffset = sin(angle * 3.0 + uTime * 0.9) * 0.28 * (r / 18.0)
-                  + wishRipple * 1.15
+                  + wishRipple * 1.65
                   + ambientWave * 0.18 * (0.4 + uPulse);
 
     vec3 pos = vec3(cos(angle) * r, yOffset + (aRandom - 0.5) * 0.45, sin(angle) * r);
     vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
 
-    vBoost = 0.75 + 0.35 * ambientWave + uPulse * 0.45 + wishRipple * 1.6;
-    gl_PointSize = clamp((aSize * (0.85 + 0.35 * vBoost)) / max(-mvPosition.z, 1.0), 1.8, 30.0);
+    vBoost = 0.75 + 0.35 * ambientWave + uPulse * 0.45 + wishRipple * 2.1;
+    gl_PointSize = clamp((aSize * (0.85 + 0.35 * vBoost)) / max(-mvPosition.z, 1.0), 1.8, 34.0);
     gl_Position = projectionMatrix * mvPosition;
   }`,
   `varying vec3 vColor;
@@ -262,42 +287,11 @@ const GalaxyVortexMaterial = shaderMaterial(
   }`
 );
 
-// --- Shader Material 5: Wish Burst Sparkles (许愿星爆粒子) ---
-const WishSparkMaterial = shaderMaterial(
-  { uOpacity: 1.0 },
-  `attribute vec3 aColor;
-  attribute float aSize;
-  varying vec3 vColor;
-
-  void main() {
-    vColor = aColor;
-    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = clamp(aSize / max(-mvPosition.z, 1.0), 2.0, 48.0);
-    gl_Position = projectionMatrix * mvPosition;
-  }`,
-  `uniform float uOpacity;
-  varying vec3 vColor;
-
-  void main() {
-    vec2 uv = gl_PointCoord - vec2(0.5);
-    float r = length(uv);
-    if (r > 0.5) discard;
-    float core = exp(-r * r * 28.0);
-    float halo = pow(max(0.0, 1.0 - r * 2.0), 2.2);
-    float crossX = exp(-abs(uv.y) * 26.0) * exp(-abs(uv.x) * 6.0);
-    float crossY = exp(-abs(uv.x) * 26.0) * exp(-abs(uv.y) * 6.0);
-    float intensity = core * 1.4 + halo * 0.65 + (crossX + crossY) * 0.65;
-    vec3 col = vColor * 1.35 + vec3(1.0, 0.95, 0.98) * core;
-    gl_FragColor = vec4(col, clamp(intensity * uOpacity, 0.0, 1.0));
-  }`
-);
-
 extend({
   FoliageMaterial,
   PinkStarOrbMaterial,
   NebulaDustMaterial,
-  GalaxyVortexMaterial,
-  WishSparkMaterial
+  GalaxyVortexMaterial
 });
 
 // --- Helper: Layered Pine Tree Shape ---
@@ -317,12 +311,16 @@ const getTreePosition = () => {
 // --- Component: Pink Luminous Foliage ---
 const Foliage = ({
   state,
-  musicPulseRef
+  musicPulseRef,
+  wishScanYRef
 }: {
   state: 'CHAOS' | 'FORMED';
   musicPulseRef: MutableRefObject<number>;
+  wishScanYRef: MutableRefObject<number>;
 }) => {
-  const materialRef = useRef<THREE.ShaderMaterial & { uTime: number; uProgress: number; uPulse: number }>(null);
+  const materialRef = useRef<
+    THREE.ShaderMaterial & { uTime: number; uProgress: number; uPulse: number; uWishScanY: number }
+  >(null);
 
   const { positions, targetPositions, colors, randoms } = useMemo(() => {
     const count = CONFIG.counts.foliage;
@@ -370,6 +368,7 @@ const Foliage = ({
     if (materialRef.current) {
       materialRef.current.uTime = rootState.clock.elapsedTime;
       materialRef.current.uPulse = musicPulseRef.current;
+      materialRef.current.uWishScanY = wishScanYRef.current;
       const targetProgress = state === 'FORMED' ? 1 : 0;
       materialRef.current.uProgress = MathUtils.damp(materialRef.current.uProgress, targetProgress, 1.6, delta);
     }
@@ -392,12 +391,16 @@ const Foliage = ({
 // --- Component: Glowing Particle Ornaments ---
 const GlowingParticleOrnaments = ({
   state,
-  musicPulseRef
+  musicPulseRef,
+  wishScanYRef
 }: {
   state: 'CHAOS' | 'FORMED';
   musicPulseRef: MutableRefObject<number>;
+  wishScanYRef: MutableRefObject<number>;
 }) => {
-  const materialRef = useRef<THREE.ShaderMaterial & { uTime: number; uProgress: number; uPulse: number }>(null);
+  const materialRef = useRef<
+    THREE.ShaderMaterial & { uTime: number; uProgress: number; uPulse: number; uWishScanY: number }
+  >(null);
 
   const { positions, targetPositions, colors, sizes, phases } = useMemo(() => {
     const count = CONFIG.counts.particleOrnaments;
@@ -457,6 +460,7 @@ const GlowingParticleOrnaments = ({
     if (materialRef.current) {
       materialRef.current.uTime = rootState.clock.elapsedTime;
       materialRef.current.uPulse = musicPulseRef.current;
+      materialRef.current.uWishScanY = wishScanYRef.current;
       const targetProgress = state === 'FORMED' ? 1 : 0;
       materialRef.current.uProgress = MathUtils.damp(materialRef.current.uProgress, targetProgress, 1.35, delta);
     }
@@ -480,12 +484,16 @@ const GlowingParticleOrnaments = ({
 // --- Component: Pink Stardust Spiral Ribbon ---
 const PinkStardustRibbon = ({
   state,
-  musicPulseRef
+  musicPulseRef,
+  wishScanYRef
 }: {
   state: 'CHAOS' | 'FORMED';
   musicPulseRef: MutableRefObject<number>;
+  wishScanYRef: MutableRefObject<number>;
 }) => {
-  const materialRef = useRef<THREE.ShaderMaterial & { uTime: number; uProgress: number; uPulse: number }>(null);
+  const materialRef = useRef<
+    THREE.ShaderMaterial & { uTime: number; uProgress: number; uPulse: number; uWishScanY: number }
+  >(null);
   const groupRef = useRef<THREE.Group>(null);
 
   const { positions, targetPositions, colors, sizes, phases } = useMemo(() => {
@@ -537,6 +545,7 @@ const PinkStardustRibbon = ({
     if (materialRef.current) {
       materialRef.current.uTime = rootState.clock.elapsedTime;
       materialRef.current.uPulse = musicPulseRef.current;
+      materialRef.current.uWishScanY = wishScanYRef.current;
       const targetProgress = state === 'FORMED' ? 1 : 0;
       materialRef.current.uProgress = MathUtils.damp(materialRef.current.uProgress, targetProgress, 1.45, delta);
     }
@@ -562,7 +571,7 @@ const PinkStardustRibbon = ({
   );
 };
 
-// --- Component ①-A: Galaxy Base Vortex (树底星河漩涡底座 + 轨道星环 + 许愿波纹) ---
+// --- Component: Galaxy Base Vortex ---
 const GalaxyBaseVortex = ({
   state,
   musicPulseRef,
@@ -580,7 +589,7 @@ const GalaxyBaseVortex = ({
 
   const attrs = useMemo(() => {
     const count = CONFIG.counts.baseVortex;
-    const positions = new Float32Array(count * 3); // placeholder
+    const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
     const radii = new Float32Array(count);
     const angles = new Float32Array(count);
@@ -597,7 +606,6 @@ const GalaxyBaseVortex = ({
       const armIdx = i % arms;
       const distNorm = Math.pow(Math.random(), 0.78);
       const r = 1.4 + distNorm * 17.5;
-      // 对数螺旋臂 + 柔和星尘散布
       const spiralTwist = r * 0.42;
       const scatter = (Math.random() - 0.5) * (0.55 + distNorm * 0.95);
       const angle = (armIdx / arms) * Math.PI * 2 + spiralTwist + scatter;
@@ -623,7 +631,7 @@ const GalaxyBaseVortex = ({
   useFrame((rootState, delta) => {
     const dt = Math.min(delta, 0.05);
     if (wishRippleRef.current >= 0) {
-      wishRippleRef.current += dt * 15.5;
+      wishRippleRef.current += dt * 16.5;
       if (wishRippleRef.current > 24) {
         wishRippleRef.current = -10;
       }
@@ -666,7 +674,6 @@ const GalaxyBaseVortex = ({
         <galaxyVortexMaterial ref={matRef} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
       </points>
 
-      {/* 精致星轨细环 */}
       <mesh ref={ring1Ref} rotation={[Math.PI / 2 + 0.06, 0, 0]}>
         <torusGeometry args={[10.8, 0.038, 8, 96]} />
         <meshBasicMaterial
@@ -693,7 +700,7 @@ const GalaxyBaseVortex = ({
   );
 };
 
-// --- Component ①-B: Shooting Stars (夜空粉白流星雨) ---
+// --- Component: Shooting Stars ---
 interface MeteorState {
   active: boolean;
   cooldown: number;
@@ -722,7 +729,6 @@ const ShootingStars = () => {
   }, [count]);
 
   const headGeo = useMemo(() => new THREE.SphereGeometry(0.28, 8, 8), []);
-  // Cone pointing along +Y; we orient group along velocity so tail trails behind
   const tailGeo = useMemo(() => {
     const g = new THREE.ConeGeometry(0.16, 12, 6, 1, true);
     g.translate(0, -6, 0);
@@ -747,15 +753,12 @@ const ShootingStars = () => {
           m.active = true;
           m.age = 0;
           m.duration = 1.05 + Math.random() * 0.75;
-          // 从夜空上方深处向斜下方划过
           const side = Math.random() > 0.5 ? 1 : -1;
-          m.start.set(
-            side * (24 + Math.random() * 48),
-            24 + Math.random() * 26,
-            -35 - Math.random() * 55
-          );
+          m.start.set(side * (24 + Math.random() * 48), 24 + Math.random() * 26, -35 - Math.random() * 55);
           const speed = 55 + Math.random() * 35;
-          dirVec.set(-side * (0.72 + Math.random() * 0.25), -(0.45 + Math.random() * 0.25), (Math.random() - 0.5) * 0.25).normalize();
+          dirVec
+            .set(-side * (0.72 + Math.random() * 0.25), -(0.45 + Math.random() * 0.25), (Math.random() - 0.5) * 0.25)
+            .normalize();
           m.vel.copy(dirVec).multiplyScalar(speed);
           node.quaternion.setFromUnitVectors(upVec, dirVec);
           node.visible = true;
@@ -773,7 +776,7 @@ const ShootingStars = () => {
       }
 
       node.position.copy(m.start).addScaledVector(m.vel, m.age);
-      const fade = Math.sin(t * Math.PI); // 渐入渐出
+      const fade = Math.sin(t * Math.PI);
       const headMesh = node.children[0] as THREE.Mesh;
       const tailMesh = node.children[1] as THREE.Mesh;
       (headMesh.material as THREE.MeshBasicMaterial).opacity = fade;
@@ -813,253 +816,7 @@ const ShootingStars = () => {
   );
 };
 
-// --- Component ③: Wish Beam & Summit Starburst System (许愿光束直冲树顶 + 触顶星爆涟漪) ---
-interface ActiveWish {
-  id: number;
-  phase: 'ascending' | 'bursting';
-  age: number;
-  startAngle: number;
-}
-
-const WishBeamSystem = ({
-  wishTrigger,
-  onWishSummit
-}: {
-  wishTrigger: number;
-  onWishSummit: () => void;
-}) => {
-  const starTopY = CONFIG.tree.height / 2 + 1.85;
-  const baseY = -CONFIG.tree.height / 2 - 0.5;
-  const ascendDuration = 1.12;
-  const burstDuration = 2.4;
-
-  const activeWishRef = useRef<ActiveWish | null>(null);
-  const cometHeadRef = useRef<THREE.Mesh>(null);
-  const shockRingRef = useRef<THREE.Mesh>(null);
-  const trailPointsRef = useRef<THREE.Points>(null);
-  const burstPointsRef = useRef<THREE.Points>(null);
-  const burstMatRef = useRef<THREE.ShaderMaterial & { uOpacity: number }>(null);
-  const trailMatRef = useRef<THREE.ShaderMaterial & { uOpacity: number }>(null);
-
-  const trailCount = 72;
-  const burstCount = CONFIG.counts.wishBurstPerWish;
-
-  // 拖尾粒子缓冲
-  const trailBuf = useMemo(() => {
-    const positions = new Float32Array(trailCount * 3);
-    const colors = new Float32Array(trailCount * 3);
-    const sizes = new Float32Array(trailCount);
-    const cHead = new THREE.Color('#FFF5FA');
-    const cTail = new THREE.Color('#FF2E93');
-    const tmp = new THREE.Color();
-    for (let i = 0; i < trailCount; i++) {
-      const f = i / trailCount;
-      tmp.copy(cHead).lerp(cTail, f);
-      colors[i * 3] = tmp.r;
-      colors[i * 3 + 1] = tmp.g;
-      colors[i * 3 + 2] = tmp.b;
-      sizes[i] = (1 - f) * 260 + 40;
-    }
-    return { positions, colors, sizes };
-  }, []);
-
-  // 触顶星爆粒子缓冲与速度
-  const burstBuf = useMemo(() => {
-    const positions = new Float32Array(burstCount * 3);
-    const velocities = new Float32Array(burstCount * 3);
-    const colors = new Float32Array(burstCount * 3);
-    const sizes = new Float32Array(burstCount);
-    const palette = ['#FFFFFF', '#FFE4F2', '#FF85C1', '#FF2E93', '#F0ABFC'].map((h) => new THREE.Color(h));
-
-    for (let i = 0; i < burstCount; i++) {
-      const c = palette[i % palette.length];
-      colors[i * 3] = c.r;
-      colors[i * 3 + 1] = c.g;
-      colors[i * 3 + 2] = c.b;
-      sizes[i] = 110 + Math.random() * 210;
-    }
-    return { positions, velocities, colors, sizes };
-  }, [burstCount]);
-
-  // 触发新的许愿光束
-  useEffect(() => {
-    if (wishTrigger === 0) return;
-    activeWishRef.current = {
-      id: wishTrigger,
-      phase: 'ascending',
-      age: 0,
-      startAngle: Math.random() * Math.PI * 2
-    };
-    // 预先生成球形随机星爆速度向量
-    for (let i = 0; i < burstCount; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(2 * Math.random() - 1);
-      const speed = 4.5 + Math.random() * 14.5;
-      burstBuf.positions[i * 3] = 0;
-      burstBuf.positions[i * 3 + 1] = starTopY;
-      burstBuf.positions[i * 3 + 2] = 0;
-      burstBuf.velocities[i * 3] = speed * Math.sin(phi) * Math.cos(theta);
-      burstBuf.velocities[i * 3 + 1] = speed * Math.cos(phi) * 0.85 + 2.2;
-      burstBuf.velocities[i * 3 + 2] = speed * Math.sin(phi) * Math.sin(theta);
-    }
-  }, [wishTrigger, burstCount, burstBuf, starTopY]);
-
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    const w = activeWishRef.current;
-
-    if (!w) {
-      if (cometHeadRef.current) cometHeadRef.current.visible = false;
-      if (trailPointsRef.current) trailPointsRef.current.visible = false;
-      if (burstPointsRef.current) burstPointsRef.current.visible = false;
-      if (shockRingRef.current) shockRingRef.current.visible = false;
-      return;
-    }
-
-    w.age += dt;
-
-    if (w.phase === 'ascending') {
-      const p = Math.min(1, w.age / ascendDuration);
-      const ease = 1 - Math.pow(1 - p, 2.2);
-
-      // 螺旋贴近树身优雅升向树顶五角星
-      const spiralPos = (t: number) => {
-        const y = MathUtils.lerp(baseY, starTopY, t);
-        const radius = (1 - t) * 7.8 * Math.sin(t * Math.PI * 0.85 + 0.2);
-        const angle = w.startAngle + t * Math.PI * 4.5;
-        return [Math.cos(angle) * radius, y, Math.sin(angle) * radius] as const;
-      };
-
-      const [hx, hy, hz] = spiralPos(ease);
-      if (cometHeadRef.current) {
-        cometHeadRef.current.visible = true;
-        cometHeadRef.current.position.set(hx, hy, hz);
-        const s = 0.65 + Math.sin(p * Math.PI) * 0.55;
-        cometHeadRef.current.scale.setScalar(s);
-      }
-
-      if (trailPointsRef.current && trailMatRef.current) {
-        trailPointsRef.current.visible = true;
-        trailMatRef.current.uOpacity = 1.0;
-        const posAttr = trailPointsRef.current.geometry.attributes.position as THREE.BufferAttribute;
-        for (let i = 0; i < trailCount; i++) {
-          const lag = Math.max(0, ease - (i / trailCount) * 0.24);
-          const [tx, ty, tz] = spiralPos(lag);
-          const jitter = (i / trailCount) * 0.26;
-          posAttr.setXYZ(
-            i,
-            tx + (Math.random() - 0.5) * jitter,
-            ty + (Math.random() - 0.5) * jitter,
-            tz + (Math.random() - 0.5) * jitter
-          );
-        }
-        posAttr.needsUpdate = true;
-      }
-
-      if (burstPointsRef.current) burstPointsRef.current.visible = false;
-      if (shockRingRef.current) shockRingRef.current.visible = false;
-
-      if (p >= 1) {
-        w.phase = 'bursting';
-        w.age = 0;
-        onWishSummit();
-      }
-    } else {
-      // 触顶星爆 + 扩散粉色星环冲击波
-      const bp = Math.min(1, w.age / burstDuration);
-      if (cometHeadRef.current) cometHeadRef.current.visible = false;
-      if (trailPointsRef.current && trailMatRef.current) {
-        trailMatRef.current.uOpacity = Math.max(0, 1 - bp * 4.5);
-        trailPointsRef.current.visible = trailMatRef.current.uOpacity > 0.01;
-      }
-
-      if (shockRingRef.current) {
-        shockRingRef.current.visible = bp < 0.72;
-        const ringT = Math.min(1, bp / 0.72);
-        const ringScale = 0.6 + (1 - Math.pow(1 - ringT, 3)) * 11.5;
-        shockRingRef.current.scale.setScalar(ringScale);
-        (shockRingRef.current.material as THREE.MeshBasicMaterial).opacity = (1 - ringT) * 0.85;
-      }
-
-      if (burstPointsRef.current && burstMatRef.current) {
-        burstPointsRef.current.visible = true;
-        const posAttr = burstPointsRef.current.geometry.attributes.position as THREE.BufferAttribute;
-        for (let i = 0; i < burstCount; i++) {
-          // 柔和阻尼 + 微重力下飘，像梦幻星尘雨
-          burstBuf.velocities[i * 3] *= 0.968;
-          burstBuf.velocities[i * 3 + 1] = burstBuf.velocities[i * 3 + 1] * 0.968 - dt * 2.4;
-          burstBuf.velocities[i * 3 + 2] *= 0.968;
-
-          burstBuf.positions[i * 3] += burstBuf.velocities[i * 3] * dt;
-          burstBuf.positions[i * 3 + 1] += burstBuf.velocities[i * 3 + 1] * dt;
-          burstBuf.positions[i * 3 + 2] += burstBuf.velocities[i * 3 + 2] * dt;
-
-          posAttr.setXYZ(i, burstBuf.positions[i * 3], burstBuf.positions[i * 3 + 1], burstBuf.positions[i * 3 + 2]);
-        }
-        posAttr.needsUpdate = true;
-        burstMatRef.current.uOpacity = Math.pow(1 - bp, 1.4);
-      }
-
-      if (bp >= 1) {
-        activeWishRef.current = null;
-      }
-    }
-  });
-
-  return (
-    <group>
-      {/* 上升许愿光球核心 */}
-      <mesh ref={cometHeadRef} visible={false}>
-        <sphereGeometry args={[0.55, 16, 16]} />
-        <meshBasicMaterial
-          color="#FFF5FA"
-          transparent
-          opacity={0.95}
-          blending={THREE.AdditiveBlending}
-          depthWrite={false}
-          toneMapped={false}
-        />
-      </mesh>
-
-      {/* 上升光束尾迹 */}
-      <points ref={trailPointsRef} visible={false} frustumCulled={false}>
-        <bufferGeometry>
-          <bufferAttribute attach="attributes-position" args={[trailBuf.positions, 3]} />
-          <bufferAttribute attach="attributes-aColor" args={[trailBuf.colors, 3]} />
-          <bufferAttribute attach="attributes-aSize" args={[trailBuf.sizes, 1]} />
-        </bufferGeometry>
-        {/* @ts-expect-error custom shader material registered via extend */}
-        <wishSparkMaterial ref={trailMatRef} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
-      </points>
-
-      {/* 触顶星环冲击波 */}
-      <mesh ref={shockRingRef} position={[0, starTopY, 0]} rotation={[Math.PI / 2, 0, 0]} visible={false}>
-        <torusGeometry args={[1, 0.045, 8, 64]} />
-        <meshBasicMaterial
-          color="#FFB6DC"
-          transparent
-          opacity={0}
-          blending={THREE.AdditiveBlending}
-          depthWrite={false}
-          toneMapped={false}
-        />
-      </mesh>
-
-      {/* 触顶星爆粒子雨 */}
-      <points ref={burstPointsRef} visible={false} frustumCulled={false}>
-        <bufferGeometry>
-          <bufferAttribute attach="attributes-position" args={[burstBuf.positions, 3]} />
-          <bufferAttribute attach="attributes-aColor" args={[burstBuf.colors, 3]} />
-          <bufferAttribute attach="attributes-aSize" args={[burstBuf.sizes, 1]} />
-        </bufferGeometry>
-        {/* @ts-expect-error custom shader material registered via extend */}
-        <wishSparkMaterial ref={burstMatRef} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
-      </points>
-    </group>
-  );
-};
-
-// --- Component: Fairy Lights (粉色系闪烁星灯，随八音盒音符轻轻律动) ---
+// --- Component: Fairy Lights ---
 const FairyLights = ({
   state,
   musicPulseRef
@@ -1121,7 +878,7 @@ const FairyLights = ({
   );
 };
 
-// --- Component: Top Star (璀璨粉钻光芒五角星，响应音乐脉动与许愿爆闪) ---
+// --- Component: Top Star ---
 const TopStar = ({
   state,
   musicPulseRef,
@@ -1176,21 +933,21 @@ const TopStar = ({
 
   useFrame((rootState, delta) => {
     const dt = Math.min(delta, 0.05);
-    starFlashRef.current = Math.max(0, starFlashRef.current - dt * 1.4);
+    starFlashRef.current = Math.max(0, starFlashRef.current - dt * 0.95);
     const flash = starFlashRef.current;
     const beat = musicPulseRef.current;
 
-    starMaterial.emissiveIntensity = 2.6 + beat * 1.6 + flash * 4.5;
+    starMaterial.emissiveIntensity = 2.6 + beat * 1.6 + flash * 6.5;
 
     if (groupRef.current) {
-      groupRef.current.rotation.y += dt * (0.65 + flash * 2.5);
-      const targetScale = state === 'FORMED' ? 1 + beat * 0.08 + flash * 0.28 : 0;
-      groupRef.current.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), dt * 4);
+      groupRef.current.rotation.y += dt * (0.65 + flash * 3.8);
+      const targetScale = state === 'FORMED' ? 1 + beat * 0.08 + flash * 0.42 : 0;
+      groupRef.current.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), dt * 5);
     }
     if (haloRef.current) {
-      const pulse = 1 + 0.14 * Math.sin(rootState.clock.elapsedTime * 3.0) + beat * 0.25 + flash * 0.8;
+      const pulse = 1 + 0.14 * Math.sin(rootState.clock.elapsedTime * 3.0) + beat * 0.25 + flash * 1.3;
       haloRef.current.scale.setScalar(pulse);
-      (haloRef.current.material as THREE.MeshBasicMaterial).opacity = Math.min(0.65, 0.18 + beat * 0.12 + flash * 0.38);
+      (haloRef.current.material as THREE.MeshBasicMaterial).opacity = Math.min(0.75, 0.18 + beat * 0.12 + flash * 0.48);
     }
   });
 
@@ -1213,7 +970,26 @@ const TopStar = ({
   );
 };
 
-// --- Component: Galaxy Warp Entrance (穿越星河穿梭动画) ---
+// --- Component: Dynamic Bloom Post-Processing (许愿触顶时增强泛光震撼力) ---
+const DynamicEffects = ({ bloomBoostRef }: { bloomBoostRef: MutableRefObject<number> }) => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const bloomRef = useRef<any>(null);
+
+  useFrame(() => {
+    if (bloomRef.current) {
+      bloomRef.current.intensity = 1.65 + bloomBoostRef.current * 0.9;
+    }
+  });
+
+  return (
+    <EffectComposer>
+      <Bloom ref={bloomRef} luminanceThreshold={0.35} luminanceSmoothing={0.2} intensity={1.65} radius={0.68} mipmapBlur />
+      <Vignette eskil={false} offset={0.14} darkness={0.95} />
+    </EffectComposer>
+  );
+};
+
+// --- Component: Galaxy Warp Entrance ---
 const GalaxyWarpEntrance = ({
   warpKey,
   onArrive,
@@ -1401,11 +1177,16 @@ const Experience = ({
   isWarping,
   warpKey,
   wishTrigger,
+  wishCount,
   musicPulseRef,
   wishRippleRef,
   starFlashRef,
+  wishScanYRef,
+  bloomBoostRef,
   onWarpArrive,
   onWarpComplete,
+  onWishChargeStart,
+  onWishAscentStart,
   onWishSummit
 }: {
   sceneState: 'CHAOS' | 'FORMED';
@@ -1413,11 +1194,16 @@ const Experience = ({
   isWarping: boolean;
   warpKey: number;
   wishTrigger: number;
+  wishCount: number;
   musicPulseRef: MutableRefObject<number>;
   wishRippleRef: MutableRefObject<number>;
   starFlashRef: MutableRefObject<number>;
+  wishScanYRef: MutableRefObject<number>;
+  bloomBoostRef: MutableRefObject<number>;
   onWarpArrive: () => void;
   onWarpComplete: () => void;
+  onWishChargeStart: () => void;
+  onWishAscentStart: () => void;
   onWishSummit: () => void;
 }) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1425,7 +1211,6 @@ const Experience = ({
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
-    // 平滑衰减八音盒音符律动能量
     musicPulseRef.current = Math.max(0, musicPulseRef.current - dt * 2.2);
 
     if (!isWarping && controlsRef.current) {
@@ -1464,29 +1249,34 @@ const Experience = ({
 
       <GalaxyWarpEntrance warpKey={warpKey} onArrive={onWarpArrive} onComplete={onWarpComplete} />
 
-      {/* 粉色发光粒子圣诞树 + 树底星河漩涡底座 + 许愿光束系统 */}
       <group position={[0, 2.2, 0]}>
-        <Foliage state={sceneState} musicPulseRef={musicPulseRef} />
+        <Foliage state={sceneState} musicPulseRef={musicPulseRef} wishScanYRef={wishScanYRef} />
         <Suspense fallback={null}>
-          <GlowingParticleOrnaments state={sceneState} musicPulseRef={musicPulseRef} />
-          <PinkStardustRibbon state={sceneState} musicPulseRef={musicPulseRef} />
+          <GlowingParticleOrnaments state={sceneState} musicPulseRef={musicPulseRef} wishScanYRef={wishScanYRef} />
+          <PinkStardustRibbon state={sceneState} musicPulseRef={musicPulseRef} wishScanYRef={wishScanYRef} />
           <GalaxyBaseVortex state={sceneState} musicPulseRef={musicPulseRef} wishRippleRef={wishRippleRef} />
           <FairyLights state={sceneState} musicPulseRef={musicPulseRef} />
           <TopStar state={sceneState} musicPulseRef={musicPulseRef} starFlashRef={starFlashRef} />
-          <WishBeamSystem wishTrigger={wishTrigger} onWishSummit={onWishSummit} />
+          <WishSpectacle
+            treeHeight={CONFIG.tree.height}
+            wishTrigger={wishTrigger}
+            wishCount={wishCount}
+            wishScanYRef={wishScanYRef}
+            bloomBoostRef={bloomBoostRef}
+            onChargeStart={onWishChargeStart}
+            onAscentStart={onWishAscentStart}
+            onWishSummit={onWishSummit}
+          />
         </Suspense>
         <Sparkles count={750} scale={54} size={9} speed={0.45} opacity={0.55} color="#FFB6D9" />
       </group>
 
-      <EffectComposer>
-        <Bloom luminanceThreshold={0.35} luminanceSmoothing={0.2} intensity={1.65} radius={0.68} mipmapBlur />
-        <Vignette eskil={false} offset={0.14} darkness={0.95} />
-      </EffectComposer>
+      <DynamicEffects bloomBoostRef={bloomBoostRef} />
     </>
   );
 };
 
-// --- Cursor Stardust Trail Overlay (鼠标轻柔粉色星尘拖尾) ---
+// --- Cursor Stardust Trail Overlay ---
 const CursorStardust = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -1517,7 +1307,7 @@ const CursorStardust = () => {
     }
 
     const sparks: Spark[] = [];
-    const colors = ['#FFF5FA', '#FFD1E8', '#FF85C1', '#F0ABFC'];
+    const colors = ['#FFF5FA', '#FFD1E8', '#FF85C1', '#F0ABFC', '#FFE299'];
     let lastSpawn = 0;
 
     const onMove = (e: PointerEvent) => {
@@ -1573,17 +1363,7 @@ const CursorStardust = () => {
     };
   }, []);
 
-  return (
-    <canvas
-      ref={canvasRef}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 8,
-        pointerEvents: 'none'
-      }}
-    />
-  );
+  return <canvas ref={canvasRef} style={{ position: 'fixed', inset: 0, zIndex: 8, pointerEvents: 'none' }} />;
 };
 
 // --- Gesture Controller ---
@@ -1712,7 +1492,6 @@ const GestureController = ({ onGesture, onMove, onStatus, debugMode }: any) => {
   );
 };
 
-// --- Helper: Parse URL Query Params for Personalized Greeting ---
 function readGreetingFromUrl(): { toName: string; customMsg: string } {
   const params = new URLSearchParams(window.location.search);
   return {
@@ -1730,25 +1509,32 @@ export default function GrandTreeApp() {
   const [isWarping, setIsWarping] = useState(true);
   const [warpKey, setWarpKey] = useState(0);
 
-  // ② 水晶八音盒状态与视觉律动引用
+  // 水晶八音盒
   const musicBoxRef = useRef<CrystalMusicBox | null>(null);
   const [isMusicOn, setIsMusicOn] = useState(false);
   const musicPulseRef = useRef(0);
 
-  // ③ 许愿光束状态、星环涟漪与星爆提示
+  // 四阶段许愿大招 + 玫瑰水晶许愿匣 + 永久守护许愿星
   const [wishTrigger, setWishTrigger] = useState(0);
-  const [wishToast, setWishToast] = useState(false);
+  const [wishCount, setWishCount] = useState(0);
+  const [showWishModal, setShowWishModal] = useState(false);
+  const [wishInput, setWishInput] = useState('');
+  const [activeWishText, setActiveWishText] = useState('');
+  const [wishBannerVisible, setWishBannerVisible] = useState(false);
+  const bannerTimerRef = useRef<number | null>(null);
+
   const wishRippleRef = useRef(-10);
   const starFlashRef = useRef(0);
+  const wishScanYRef = useRef(-999);
+  const bloomBoostRef = useRef(0);
 
-  // ④ 专属祝福语 & 链接定制弹窗
+  // 专属祝福语 & 链接定制
   const initialGreeting = useMemo(() => readGreetingFromUrl(), []);
   const [toName, setToName] = useState(initialGreeting.toName);
   const [customMsg, setCustomMsg] = useState(initialGreeting.customMsg);
   const [showCustomize, setShowCustomize] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // 初始化八音盒引擎
   useEffect(() => {
     const box = new CrystalMusicBox();
     box.setBeatCallback((intensity) => {
@@ -1758,13 +1544,13 @@ export default function GrandTreeApp() {
     return () => {
       box.dispose();
       musicBoxRef.current = null;
+      if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current);
     };
   }, []);
 
   const handleToggleMusic = useCallback(() => {
     if (!musicBoxRef.current) return;
-    const playing = musicBoxRef.current.toggle();
-    setIsMusicOn(playing);
+    setIsMusicOn(musicBoxRef.current.toggle());
   }, []);
 
   const handleWarpArrive = useCallback(() => {
@@ -1781,21 +1567,39 @@ export default function GrandTreeApp() {
     setWarpKey((k) => k + 1);
   }, []);
 
-  const handleMakeWish = useCallback(() => {
-    if (sceneState === 'CHAOS') setSceneState('FORMED');
-    setWishTrigger((n) => n + 1);
-    musicBoxRef.current?.playWishLaunchChime();
-  }, [sceneState]);
+  const handleLaunchWish = useCallback(
+    (overrideText?: string) => {
+      const text = (overrideText ?? wishInput).trim();
+      setActiveWishText(text);
+      setWishInput('');
+      setShowWishModal(false);
+      if (sceneState === 'CHAOS') setSceneState('FORMED');
+      setWishTrigger((n) => n + 1);
+    },
+    [wishInput, sceneState]
+  );
 
-  const handleWishSummit = useCallback(() => {
-    wishRippleRef.current = 0; // 从中心激发星河漩涡波纹
-    starFlashRef.current = 1.0; // 点亮树顶五角星爆闪
-    musicBoxRef.current?.playWishBurstChime();
-    setWishToast(true);
-    window.setTimeout(() => setWishToast(false), 2600);
+  const handleWishChargeStart = useCallback(() => {
+    musicBoxRef.current?.playWishChargeSound();
   }, []);
 
-  // 计算最终显示的祝福语
+  const handleWishAscentStart = useCallback(() => {
+    musicBoxRef.current?.playWishLaunchChime();
+  }, []);
+
+  const handleWishSummit = useCallback(() => {
+    wishRippleRef.current = 0; // 星河海啸波纹
+    starFlashRef.current = 1.0; // 树顶五角星超新星爆闪
+    setWishCount((c) => c + 1); // 永久点亮一颗环绕守护许愿星
+    musicBoxRef.current?.playWishBurstChime();
+
+    setWishBannerVisible(true);
+    if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = window.setTimeout(() => {
+      setWishBannerVisible(false);
+    }, 4200);
+  }, []);
+
   const displayGreeting = useMemo(() => {
     if (customMsg.trim()) return customMsg.trim();
     if (toName.trim()) return `Merry Christmas to ${toName.trim()}!`;
@@ -1804,7 +1608,6 @@ export default function GrandTreeApp() {
 
   const hasCJK = /[\u4e00-\u9fff]/.test(displayGreeting);
 
-  // 生成并复制专属分享链接
   const shareUrl = useMemo(() => {
     const url = new URL(window.location.href);
     url.searchParams.delete('to');
@@ -1859,6 +1662,17 @@ export default function GrandTreeApp() {
 
   return (
     <div style={{ width: '100vw', height: '100vh', backgroundColor: CONFIG.colors.bg, position: 'relative', overflow: 'hidden' }}>
+      <style>{`
+        @keyframes wishBorderGlow {
+          0%, 100% { box-shadow: 0 0 22px rgba(255, 92, 168, 0.48), inset 0 0 14px rgba(255, 226, 153, 0.16); }
+          50% { box-shadow: 0 0 36px rgba(255, 133, 193, 0.82), inset 0 0 20px rgba(255, 226, 153, 0.28); }
+        }
+        @keyframes bannerFloat {
+          0% { opacity: 0; transform: translate(-50%, 14px) scale(0.95); }
+          100% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        }
+      `}</style>
+
       <div style={{ width: '100%', height: '100%', position: 'absolute', top: 0, left: 0, zIndex: 1 }}>
         <Canvas dpr={[1, 2]} gl={{ toneMapping: THREE.ReinhardToneMapping }} shadows>
           <Experience
@@ -1867,22 +1681,53 @@ export default function GrandTreeApp() {
             isWarping={isWarping}
             warpKey={warpKey}
             wishTrigger={wishTrigger}
+            wishCount={wishCount}
             musicPulseRef={musicPulseRef}
             wishRippleRef={wishRippleRef}
             starFlashRef={starFlashRef}
+            wishScanYRef={wishScanYRef}
+            bloomBoostRef={bloomBoostRef}
             onWarpArrive={handleWarpArrive}
             onWarpComplete={handleWarpComplete}
+            onWishChargeStart={handleWishChargeStart}
+            onWishAscentStart={handleWishAscentStart}
             onWishSummit={handleWishSummit}
           />
         </Canvas>
       </div>
 
-      {/* 鼠标星尘微光拖尾 */}
       <CursorStardust />
-
       <GestureController onGesture={setSceneState} onMove={setRotationSpeed} onStatus={setAiStatus} debugMode={debugMode} />
 
-      {/* 顶部右侧：水晶八音盒开关 + 专属祝福定制 */}
+      {/* 左上角：已点亮的守护许愿星徽章 */}
+      {wishCount > 0 && (
+        <div
+          style={{
+            position: 'absolute',
+            top: '24px',
+            left: '28px',
+            zIndex: 20,
+            padding: '8px 16px',
+            borderRadius: '999px',
+            backgroundColor: 'rgba(42, 8, 34, 0.6)',
+            border: '1px solid rgba(255, 226, 153, 0.55)',
+            color: '#FFE8F5',
+            fontFamily: `'Noto Serif SC', Georgia, serif`,
+            fontSize: '12px',
+            letterSpacing: '1.2px',
+            backdropFilter: 'blur(10px)',
+            boxShadow: '0 0 20px rgba(255, 133, 193, 0.3)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '7px'
+          }}
+        >
+          <span style={{ color: '#FFE299' }}>✦</span>
+          <span>已点亮 {wishCount} 颗守护许愿星</span>
+        </div>
+      )}
+
+      {/* 右上角：水晶八音盒开关 + 专属祝福定制 */}
       <div
         style={{
           position: 'absolute',
@@ -1906,39 +1751,155 @@ export default function GrandTreeApp() {
           <span>{isMusicOn ? '八音盒播放中' : '开启八音盒'}</span>
         </button>
 
-        <button onClick={() => setShowCustomize((v) => !v)} style={pillButtonStyle}>
+        <button
+          onClick={() => {
+            setShowCustomize((v) => !v);
+            setShowWishModal(false);
+          }}
+          style={pillButtonStyle}
+        >
           <span>💌</span>
           <span>定制祝福</span>
         </button>
       </div>
 
-      {/* 许愿送达星空的轻柔提示 */}
-      <div
-        style={{
-          position: 'absolute',
-          top: '82px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          zIndex: 18,
-          pointerEvents: 'none',
-          padding: '8px 22px',
-          borderRadius: '999px',
-          backgroundColor: 'rgba(42, 8, 32, 0.65)',
-          border: '1px solid rgba(255, 182, 220, 0.6)',
-          color: '#FFE6F3',
-          fontFamily: `'Noto Serif SC', Georgia, serif`,
-          fontSize: '14px',
-          letterSpacing: '2px',
-          textShadow: '0 0 12px rgba(255, 92, 168, 0.9)',
-          backdropFilter: 'blur(8px)',
-          opacity: wishToast ? 1 : 0,
-          transition: 'opacity 0.6s ease'
-        }}
-      >
-        ✨ 愿望已化作星光送达树顶 ✨
-      </div>
+      {/* 穹顶流光星愿仪式横幅（许愿触顶绽放时优雅浮现） */}
+      {wishBannerVisible && (
+        <div
+          style={{
+            position: 'absolute',
+            top: '84px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 22,
+            pointerEvents: 'none',
+            maxWidth: '86vw',
+            padding: '12px 28px',
+            borderRadius: '999px',
+            background: 'linear-gradient(135deg, rgba(62, 10, 48, 0.78), rgba(112, 18, 72, 0.68), rgba(56, 12, 62, 0.78))',
+            border: '1px solid rgba(255, 220, 178, 0.78)',
+            boxShadow: '0 0 34px rgba(255, 92, 168, 0.55), inset 0 0 18px rgba(255, 226, 153, 0.22)',
+            color: '#FFF2FA',
+            fontFamily: `'Noto Serif SC', Georgia, serif`,
+            fontSize: '15px',
+            letterSpacing: '2px',
+            textAlign: 'center',
+            textShadow: '0 0 14px rgba(255, 133, 193, 0.95)',
+            backdropFilter: 'blur(12px)',
+            animation: 'bannerFloat 0.65s ease forwards'
+          }}
+        >
+          <span style={{ color: '#FFE299', marginRight: '8px' }}>✦</span>
+          {activeWishText
+            ? `星愿「${activeWishText}」已化作守护星辰永驻银河`
+            : '你的星愿已于穹顶绽放，化作守护星辰永驻银河'}
+          <span style={{ color: '#FFE299', marginLeft: '8px' }}>✦</span>
+        </div>
+      )}
 
-      {/* 右下角：许愿光束 + 重播星河 + 聚散切换 */}
+      {/* 玫瑰水晶浮空许愿匣弹窗 */}
+      {showWishModal && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '92px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 32,
+            width: 'min(420px, 90vw)',
+            padding: '22px 24px',
+            borderRadius: '22px',
+            background: 'linear-gradient(160deg, rgba(38, 7, 34, 0.88), rgba(22, 4, 24, 0.92))',
+            border: '1px solid rgba(255, 186, 224, 0.65)',
+            boxShadow: '0 18px 50px rgba(0, 0, 0, 0.65), 0 0 40px rgba(255, 92, 168, 0.35)',
+            backdropFilter: 'blur(16px)',
+            color: '#FFEBF6',
+            fontFamily: `'Noto Serif SC', Georgia, serif`
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{ color: '#FFE299', fontSize: '16px' }}>✦</span>
+              <span style={{ fontSize: '16px', fontWeight: 600, letterSpacing: '1.5px' }}>向粉色星河许下星愿</span>
+            </div>
+            <button
+              onClick={() => setShowWishModal(false)}
+              style={{ background: 'none', border: 'none', color: '#FFB6DC', fontSize: '20px', cursor: 'pointer', lineHeight: 1 }}
+              aria-label="Close"
+            >
+              ×
+            </button>
+          </div>
+
+          <input
+            type="text"
+            value={wishInput}
+            onChange={(e) => setWishInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleLaunchWish();
+            }}
+            placeholder="写下你的圣诞愿望（可留空直接放飞星光）..."
+            autoFocus
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              padding: '11px 14px',
+              marginBottom: '12px',
+              borderRadius: '12px',
+              border: '1px solid rgba(255, 168, 214, 0.55)',
+              backgroundColor: 'rgba(10, 2, 14, 0.72)',
+              color: '#FFF4FA',
+              fontSize: '13.5px',
+              outline: 'none',
+              fontFamily: `'Noto Serif SC', Georgia, serif`
+            }}
+          />
+
+          {/* 快捷浪漫预设愿望标签 */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px', marginBottom: '16px' }}>
+            {PRESET_WISHES.map((preset) => (
+              <button
+                key={preset}
+                onClick={() => setWishInput(preset)}
+                style={{
+                  padding: '5px 11px',
+                  borderRadius: '999px',
+                  border: '1px solid rgba(255, 168, 214, 0.35)',
+                  backgroundColor: wishInput === preset ? 'rgba(255, 92, 168, 0.35)' : 'rgba(255, 133, 193, 0.1)',
+                  color: '#FFD6EC',
+                  fontSize: '11.5px',
+                  cursor: 'pointer',
+                  fontFamily: `'Noto Serif SC', Georgia, serif`
+                }}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={() => handleLaunchWish()}
+            style={{
+              width: '100%',
+              padding: '12px 20px',
+              borderRadius: '999px',
+              border: '1px solid rgba(255, 226, 153, 0.85)',
+              background: 'linear-gradient(90deg, rgba(216, 27, 96, 0.85), rgba(255, 92, 168, 0.9), rgba(192, 72, 196, 0.85))',
+              color: '#FFF9FC',
+              fontSize: '14px',
+              fontWeight: 600,
+              letterSpacing: '3px',
+              cursor: 'pointer',
+              fontFamily: `'Noto Serif SC', Georgia, serif`,
+              animation: 'wishBorderGlow 2.4s ease-in-out infinite'
+            }}
+          >
+            ✦ 放飞星愿 · 点亮星河 ✦
+          </button>
+        </div>
+      )}
+
+      {/* 右下角：许愿大招入口 + 重播星河 + 聚散切换 */}
       <div
         style={{
           position: 'absolute',
@@ -1954,15 +1915,19 @@ export default function GrandTreeApp() {
         }}
       >
         <button
-          onClick={handleMakeWish}
+          onClick={() => {
+            setShowWishModal((v) => !v);
+            setShowCustomize(false);
+          }}
           style={{
             ...buttonStyle,
-            backgroundColor: 'rgba(92, 14, 58, 0.68)',
-            borderColor: 'rgba(255, 190, 226, 0.85)',
-            boxShadow: '0 0 24px rgba(255, 92, 168, 0.45)'
+            background: 'linear-gradient(135deg, rgba(145, 20, 82, 0.78), rgba(216, 48, 132, 0.72))',
+            borderColor: 'rgba(255, 226, 153, 0.88)',
+            color: '#FFF5FA',
+            animation: 'wishBorderGlow 2.8s ease-in-out infinite'
           }}
         >
-          ✨ Make a Wish
+          ✦ 许个愿 Make a Wish
         </button>
         <button onClick={handleReplayWarp} style={buttonStyle}>
           Replay Galaxy
@@ -1998,14 +1963,7 @@ export default function GrandTreeApp() {
             <span style={{ fontSize: '15px', fontWeight: 600, letterSpacing: '1px' }}>💌 定制专属圣诞树祝福</span>
             <button
               onClick={() => setShowCustomize(false)}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#FFB6DC',
-                fontSize: '18px',
-                cursor: 'pointer',
-                lineHeight: 1
-              }}
+              style={{ background: 'none', border: 'none', color: '#FFB6DC', fontSize: '18px', cursor: 'pointer', lineHeight: 1 }}
               aria-label="Close"
             >
               ×
@@ -2074,7 +2032,7 @@ export default function GrandTreeApp() {
         </div>
       )}
 
-      {/* 专属粉色光芒祝福语（穿越星河后优雅渐显） */}
+      {/* 专属粉色光芒祝福语 */}
       <div
         style={{
           position: 'absolute',
@@ -2091,8 +2049,8 @@ export default function GrandTreeApp() {
           color: 'rgba(255, 228, 244, 0.96)',
           textAlign: 'center',
           textShadow: '0 0 18px rgba(255, 92, 168, 0.88), 0 0 40px rgba(255, 46, 147, 0.58)',
-          opacity: isWarping ? 0 : 1,
-          transition: 'opacity 1.2s ease'
+          opacity: isWarping || showWishModal ? 0 : 1,
+          transition: 'opacity 0.6s ease'
         }}
       >
         {displayGreeting}
