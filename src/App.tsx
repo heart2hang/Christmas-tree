@@ -17,7 +17,7 @@ import * as random from 'maath/random';
 import { GestureRecognizer, FilesetResolver, DrawingUtils } from "@mediapipe/tasks-vision";
 
 // --- 动态生成照片列表 (top.jpg + 1.jpg 到 n.jpg) ---
-const TOTAL_NUMBERED_PHOTOS = 55;
+const TOTAL_NUMBERED_PHOTOS = 8;
 // 修改：将 top.jpg 加入到数组开头，使用 BASE_URL
 const BASE_URL = import.meta.env.BASE_URL;
 const bodyPhotoPaths = [
